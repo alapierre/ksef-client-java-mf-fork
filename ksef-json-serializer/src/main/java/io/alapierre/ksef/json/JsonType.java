@@ -15,6 +15,11 @@ import java.util.Objects;
 public abstract class JsonType<T> {
     private final Type type;
 
+    /**
+     * Captures the type argument declared by the direct subclass.
+     *
+     * @throws IllegalArgumentException if the subclass omits the type argument or uses an unresolved type
+     */
     protected JsonType() {
         Type superclass = getClass().getGenericSuperclass();
         if (!(superclass instanceof ParameterizedType parameterized)
@@ -29,10 +34,22 @@ public abstract class JsonType<T> {
         this.type = Objects.requireNonNull(type, "type");
     }
 
+    /**
+     * Creates a JSON target type for a class.
+     *
+     * @param <T> deserialized value type
+     * @param type target class
+     * @return a type token for that class
+     */
     public static <T> JsonType<T> of(Class<T> type) {
         return new JsonType<T>(type) { };
     }
 
+    /**
+     * Returns the type to pass to the JSON parser.
+     *
+     * @return the captured type, including any generic arguments
+     */
     public final Type getType() {
         return type;
     }

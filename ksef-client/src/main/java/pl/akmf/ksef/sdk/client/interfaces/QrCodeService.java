@@ -5,25 +5,27 @@ import pl.akmf.ksef.sdk.client.model.ApiException;
 public interface QrCodeService {
 
     /**
-     * Generuje kod QR jako tablicę bajtów PNG.
+     * Generuje kwadratowy obraz PNG z kodem QR.
      *
-     * @param payloadUrl           - URL/link do zakodowania.
-     * @param pixelsPerModule      - Rozmiar modułu w pikselach (domyślnie 20).
-     * @param qrCodeWidthAndHeight - Rozmiar obrazka w pikselach (domyślnie 300).
-     * @return
+     * @param payloadUrl Adres do zakodowania.
+     * @param pixelsPerModule Rozmiar pojedynczego modułu w pikselach przed przeskalowaniem.
+     * @param qrCodeWidthAndHeight Długość boku wynikowego obrazu w pikselach.
+     * @return Bajty obrazu PNG.
+     * @throws ApiException jeśli nie uda się zakodować adresu lub zapisać obrazu PNG.
      */
     byte[] generateQrCode(String payloadUrl, int pixelsPerModule, int qrCodeWidthAndHeight) throws ApiException;
 
     byte[] generateQrCode(String payloadUrl) throws ApiException;
 
     /**
-     * Dokleja podpis (label) pod istniejącym PNG z kodem QR.
+     * Dodaje wyśrodkowany podpis pod kodem QR.
      *
-     * @param qrCodePng
-     * @param label
-     * @param fontSizePx - rozmiar czcionki w pikselach (domyślnie 14).
-     * @param fontName - nazwa czcionki (domyślnie Arial).
-     * @return
+     * @param qrCodePng Bajty obrazu PNG zawierającego kod QR.
+     * @param label Tekst do umieszczenia pod kodem.
+     * @param fontSizePx Rozmiar czcionki podpisu.
+     * @param fontName Nazwa czcionki podpisu.
+     * @return Bajty obrazu PNG z kodem i podpisem.
+     * @throws ApiException jeśli nie uda się odczytać obrazu lub zapisać wyniku.
      */
     byte[] addLabelToQrCode(byte[] qrCodePng, String label, int fontSizePx, String fontName) throws ApiException;
 

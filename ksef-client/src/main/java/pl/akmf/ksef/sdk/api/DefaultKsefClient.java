@@ -3,10 +3,9 @@ package pl.akmf.ksef.sdk.api;
 import io.alapierre.ksef.json.JsonSerializationException;
 import io.alapierre.ksef.json.JsonSerializer;
 import io.alapierre.ksef.json.JsonType;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import pl.akmf.ksef.sdk.client.interfaces.KSeFClient;
 import pl.akmf.ksef.sdk.client.interfaces.ResponseHeaderListener;
 import pl.akmf.ksef.sdk.client.model.ApiException;
@@ -29,6 +28,8 @@ import pl.akmf.ksef.sdk.client.model.auth.QueryTokensFiltersRev2;
 import pl.akmf.ksef.sdk.client.model.auth.QueryTokensResponse;
 import pl.akmf.ksef.sdk.client.model.auth.QueryTokensResponseRev2;
 import pl.akmf.ksef.sdk.client.model.auth.SignatureResponse;
+import pl.akmf.ksef.sdk.client.model.auth.TokenLimitsResponse;
+import pl.akmf.ksef.sdk.client.model.certificate.CertificateContextIdentifierType;
 import pl.akmf.ksef.sdk.client.model.certificate.CertificateEnrollmentResponse;
 import pl.akmf.ksef.sdk.client.model.certificate.CertificateEnrollmentStatusResponse;
 import pl.akmf.ksef.sdk.client.model.certificate.CertificateEnrollmentsInfoResponse;
@@ -49,6 +50,10 @@ import pl.akmf.ksef.sdk.client.model.collectiveidentifier.GenerateCollectiveIden
 import pl.akmf.ksef.sdk.client.model.collectiveidentifier.GenerateCollectiveIdentifierResponse;
 import pl.akmf.ksef.sdk.client.model.testdata.TestDataUpdateCertificateRequest;
 import pl.akmf.ksef.sdk.system.ExceptionHandler;
+import pl.akmf.ksef.sdk.client.model.internalid.CreateInternalIdRequest;
+import pl.akmf.ksef.sdk.client.model.internalid.QueryInternalIdsRequest;
+import pl.akmf.ksef.sdk.client.model.internalid.QueryInternalIdsResponse;
+import pl.akmf.ksef.sdk.client.model.internalid.UpdateInternalIdRequest;
 import pl.akmf.ksef.sdk.client.model.invoice.InitAsyncInvoicesQueryResponse;
 import pl.akmf.ksef.sdk.client.model.invoice.InvoiceDownloadResponse;
 import pl.akmf.ksef.sdk.client.model.invoice.InvoiceExportRequest;
@@ -166,6 +171,9 @@ import static pl.akmf.ksef.sdk.api.Url.GRANT_INDIRECT_PERMISSION;
 import static pl.akmf.ksef.sdk.api.Url.GRANT_INVOICE_SUBJECT_PERMISSION;
 import static pl.akmf.ksef.sdk.api.Url.GRANT_PERSON_PERMISSION;
 import static pl.akmf.ksef.sdk.api.Url.GRANT_SUBUNIT_PERMISSION;
+import static pl.akmf.ksef.sdk.api.Url.INTERNAL_ID_CREATE;
+import static pl.akmf.ksef.sdk.api.Url.INTERNAL_ID_UPDATE;
+import static pl.akmf.ksef.sdk.api.Url.INTERNAL_IDS_QUERY;
 import static pl.akmf.ksef.sdk.api.Url.INVOICE_DOWNLOAD_BY_KSEF;
 import static pl.akmf.ksef.sdk.api.Url.INVOICE_EXPORT_INIT;
 import static pl.akmf.ksef.sdk.api.Url.INVOICE_EXPORT_STATUS;
@@ -224,6 +232,7 @@ import static pl.akmf.ksef.sdk.api.Url.TOKEN_GENERATE_REV2;
 import static pl.akmf.ksef.sdk.api.Url.TOKEN_LIST_REV2;
 import static pl.akmf.ksef.sdk.api.Url.TOKEN_STATUS_REV2;
 import static pl.akmf.ksef.sdk.api.Url.TOKEN_GENERATE;
+import static pl.akmf.ksef.sdk.api.Url.TOKEN_LIMITS;
 import static pl.akmf.ksef.sdk.api.Url.TOKEN_LIST;
 import static pl.akmf.ksef.sdk.api.Url.TOKEN_REVOKE;
 import static pl.akmf.ksef.sdk.api.Url.TOKEN_STATUS;
@@ -263,8 +272,8 @@ import static pl.akmf.ksef.sdk.client.Parameter.STATUS;
 import static pl.akmf.ksef.sdk.client.Parameter.STATUSES;
 import static pl.akmf.ksef.sdk.client.Parameter.VERIFY_CERTIFICATE_CHAIN;
 
+@Slf4j
 public class DefaultKsefClient implements KSeFClient {
-    private static final Logger LOGGER = LoggerFactory.getLogger(DefaultKsefClient.class);
     private static final String GET = "GET";
     private static final String POST = "POST";
     private static final String PUT = "PUT";
@@ -443,13 +452,7 @@ public class DefaultKsefClient implements KSeFClient {
         validResponse(response, NO_CONTENT, BATCH_SESSION_OPEN);
     }
 
-    /**
-     * Wysyłanie faktur w częściach
-     * Inicjalizacja wysyłki wsadowej paczki faktur.
-     *
-     * @param openBatchSessionResponse
-     * @param parts
-     */
+    /** {@inheritDoc} */
     @Override
     public void sendBatchParts(OpenBatchSessionResponse openBatchSessionResponse, List<BatchPartSendingInfo> parts) throws ApiException {
         if (CollectionUtils.isEmpty(parts)) {
@@ -474,13 +477,7 @@ public class DefaultKsefClient implements KSeFClient {
         }
     }
 
-    /**
-     * Wysyłanie faktur w częściach
-     * Inicjalizacja wysyłki wsadowej paczki faktur.
-     *
-     * @param openBatchSessionResponse
-     * @param parts
-     */
+    /** {@inheritDoc} */
     @Override
     public void sendBatchPartsWithStream(OpenBatchSessionResponse openBatchSessionResponse, List<BatchPartStreamSendingInfo> parts) throws ApiException {
         if (CollectionUtils.isEmpty(parts)) {
@@ -630,11 +627,29 @@ public class DefaultKsefClient implements KSeFClient {
      */
     @Override
     public CertificateEnrollmentsInfoResponse getCertificateEnrollmentInfo(String accessToken) throws ApiException {
-        Map<String, String> headers = new HashMap<>();
-        headers.put(AUTHORIZATION, BEARER + accessToken);
-        headers.put(ACCEPT, APPLICATION_JSON);
+        return getCertificateEnrollmentInfo(Map.of(), accessToken);
+    }
 
-        HttpResponse<byte[]> response = get(CERTIFICATE_ENROLLMENT_DATA.getUrl(), headers);
+    @Override
+    public CertificateEnrollmentsInfoResponse getCertificateEnrollmentInfo(CertificateContextIdentifierType contextIdentifierType,
+                                                                          String contextIdentifierValue, String accessToken) throws ApiException {
+        if (contextIdentifierType == null || StringUtils.isBlank(contextIdentifierValue)) {
+            throw new IllegalArgumentException("Certificate context type and value are required");
+        }
+        var params = Map.of("contextIdentifierType", contextIdentifierType.name(), "contextIdentifierValue", contextIdentifierValue);
+        var info = getCertificateEnrollmentInfo(params, accessToken);
+        String ou = info == null ? null : info.getOrganizationalUnitName();
+        String prefix = contextIdentifierType.name() + "-";
+        if (ou == null || !ou.regionMatches(true, 0, prefix, 0, prefix.length())
+                || !ou.substring(prefix.length()).equals(contextIdentifierValue)) {
+            throw new SystemKSeFSDKException("Certificate enrollment data does not contain the requested context in OU");
+        }
+        return info;
+    }
+
+    private CertificateEnrollmentsInfoResponse getCertificateEnrollmentInfo(Map<String, String> params, String accessToken) throws ApiException {
+        var headers = Map.of(AUTHORIZATION, BEARER + accessToken, ACCEPT, APPLICATION_JSON);
+        var response = get(buildUrlWithParams(CERTIFICATE_ENROLLMENT_DATA.getUrl(), params), headers);
 
         return getResponse(response, OK, CERTIFICATE_ENROLLMENT_DATA, CertificateEnrollmentsInfoResponse.class);
     }
@@ -1025,8 +1040,8 @@ public class DefaultKsefClient implements KSeFClient {
      * Wyszukiwanie uprawnień do obsługi faktur w bieżącym kontekście.
      *
      * @param request    EntityPermissionsQueryRequest
-     * @param pageOffset
-     * @param pageSize
+     * @param pageOffset {@inheritDoc}
+     * @param pageSize {@inheritDoc}
      * @return QueryEntityPermissionsResponse
      * @throws ApiException if fails to make API call
      */
@@ -1578,7 +1593,7 @@ public class DefaultKsefClient implements KSeFClient {
      * Zwraca listę aktywnych sesji uwierzytelnienia.
      *
      * @param pageSize          Rozmiar strony wyników. (optional, default to 10)
-     * @param continuationToken
+     * @param continuationToken {@inheritDoc}
      * @return ApiResponse&lt;AuthenticationListResponse&gt;
      * @throws ApiException if fails to make API call
      */
@@ -1659,11 +1674,7 @@ public class DefaultKsefClient implements KSeFClient {
         return getResponse(response, OK, PEPPOL_QUERY, PeppolProvidersListResponse.class);
     }
 
-    /**
-     * @param accessToken
-     * @return
-     * @throws ApiException
-     */
+    /** {@inheritDoc} */
     @Override
     public GetContextLimitResponse getContextSessionLimit(String accessToken) throws ApiException {
         String uri = buildUrlWithParams(LIMIT_CONTEXT.getUrl(), new HashMap<>());
@@ -1677,13 +1688,7 @@ public class DefaultKsefClient implements KSeFClient {
         return getResponse(response, OK, LIMIT_CONTEXT, GetContextLimitResponse.class);
     }
 
-    /**
-     * Zwraca wartoście aktualnie obowiązujących limitów dla bieżącego podmiotu.
-     *
-     * @param accessToken
-     * @return GetContextLimitResponse
-     * @throws ApiException
-     */
+    /** {@inheritDoc} */
     @Override
     public GetSubjectLimitResponse getSubjectCertificateLimit(String accessToken) throws ApiException {
         String uri = buildUrlWithParams(LIMIT_SUBJECT_CERTIFICATE.getUrl(), new HashMap<>());
@@ -1698,11 +1703,9 @@ public class DefaultKsefClient implements KSeFClient {
     }
 
     /**
+     * {@inheritDoc}
+     * <p>
      * Udostępnione w nabliższym czasie, aktualnie wyłączone
-     * Zmienia wartości aktualnie obowiązujących limitów dla bieżącego kontekstu. Tylko na środowiskach testowych.
-     *
-     * @param changeContextLimitRequest
-     * @throws ApiException
      */
     @Override
     public void changeContextLimitTest(ChangeContextLimitRequest changeContextLimitRequest, String accessToken) throws ApiException {
@@ -1716,12 +1719,7 @@ public class DefaultKsefClient implements KSeFClient {
         validResponse(response, OK, LIMIT_CONTEXT_CHANGE_TEST);
     }
 
-    /**
-     * Ustawia w bieżącym kontekście wartości limitów api zgodne z profilem produkcyjnym. Dostępny tylko na środowisku TE.
-     *
-     * @param accessToken
-     * @throws ApiException
-     */
+    /** {@inheritDoc} */
     @Override
     public void restoreProductionRateLimitsAsync(String accessToken) throws ApiException {
         Map<String, String> headers = new HashMap<>();
@@ -1734,13 +1732,7 @@ public class DefaultKsefClient implements KSeFClient {
         validResponse(response, OK, LIMIT_CONTEXT_SET_PRODUCTION);
     }
 
-    /**
-     * Blokuje możliwość uwierzytelniania dla bieżącego kontekstu. Tylko na środowiskach testowych.
-     * Zablokowanie kontekstu testowego w środowisku DEMO.
-     *
-     * @param contextIdentifier
-     * @throws ApiException
-     */
+    /** {@inheritDoc} */
     @Override
     public void blockContext(TestDataContextIdentifier contextIdentifier, String accessToken) throws ApiException {
         Map<String, String> headers = new HashMap<>();
@@ -1753,13 +1745,7 @@ public class DefaultKsefClient implements KSeFClient {
         validResponse(response, OK, LIMIT_CONTEXT_BLOCK);
     }
 
-    /**
-     * Odblokowuje możliwość uwierzytelniania dla bieżącego kontekstu. Tylko na środowiskach testowych.
-     * Odblokowanie kontekstu testowego w środowisku DEMO.
-     *
-     * @param contextIdentifier
-     * @throws ApiException
-     */
+    /** {@inheritDoc} */
     @Override
     public void unblockContext(TestDataContextIdentifier contextIdentifier, String accessToken) throws ApiException {
         Map<String, String> headers = new HashMap<>();
@@ -1772,13 +1758,7 @@ public class DefaultKsefClient implements KSeFClient {
         validResponse(response, OK, LIMIT_CONTEXT_UNBLOCK);
     }
 
-    /**
-     * Zmienia wartości aktualnie obowiązujących limitów żądań przesyłanych do API dla bieżącego kontekstu.
-     * Tylko na środowisku testowym.
-     *
-     * @param setRateLimitsRequest
-     * @throws ApiException
-     */
+    /** {@inheritDoc} */
     @Override
     public void setRateLimits(SetRateLimitsRequest setRateLimitsRequest, String accessToken) throws ApiException {
         Map<String, String> headers = new HashMap<>();
@@ -1791,12 +1771,7 @@ public class DefaultKsefClient implements KSeFClient {
         validResponse(response, OK, LIMIT_CONTEXT_SET);
     }
 
-    /**
-     * Przywraca wartości aktualnie obowiązujących limitów żądań przesyłanych do API dla bieżącego kontekstu do wartości domyślnych.
-     * Tylko na środowiskach testowych.
-     *
-     * @throws ApiException
-     */
+    /** {@inheritDoc} */
     @Override
     public void restoreRateLimits(String accessToken) throws ApiException {
         Map<String, String> headers = new HashMap<>();
@@ -1810,11 +1785,9 @@ public class DefaultKsefClient implements KSeFClient {
     }
 
     /**
+     * {@inheritDoc}
+     * <p>
      * Udostępnione w nabliższym czasie, aktualnie wyłączone
-     * Zmienia wartości aktualnie obowiązujących limitów certyfikatów dla bieżącego podmiotu. Tylko na środowiskach testowych.
-     *
-     * @param changeSubjectCertificateLimitRequest
-     * @throws ApiException
      */
     @Override
     public void changeSubjectLimitTest(ChangeSubjectCertificateLimitRequest changeSubjectCertificateLimitRequest, String accessToken) throws ApiException {
@@ -1829,11 +1802,9 @@ public class DefaultKsefClient implements KSeFClient {
     }
 
     /**
+     * {@inheritDoc}
+     * <p>
      * Udostępnione w nabliższym czasie, aktualnie wyłączone
-     * Przywraca wartości aktualnie obowiązujących limitów certyfikatów dla bieżącego podmiotu do wartości domyślnych. Tylko na środowiskach testowych.
-     *
-     * @param accessToken
-     * @throws ApiException
      */
     @Override
     public void resetContextLimitTest(String accessToken) throws ApiException {
@@ -1847,10 +1818,7 @@ public class DefaultKsefClient implements KSeFClient {
         validResponse(response, OK, LIMIT_CONTEXT_RESET_TEST);
     }
 
-    /**
-     * @param accessToken
-     * @throws ApiException
-     */
+    /** {@inheritDoc} */
     @Override
     public void resetSubjectCertificateLimit(String accessToken) throws ApiException {
         String uri = buildUrlWithParams(LIMIT_SUBJECT_CERTIFICATE_RESET_TEST.getUrl(), new HashMap<>());
@@ -1931,12 +1899,7 @@ public class DefaultKsefClient implements KSeFClient {
         validResponse(response, OK, TEST_PERSON_DELETE);
     }
 
-    /**
-     * Zwraca wartości aktualnie obowiązujących limitów ilości żądań przesyłanych do API.
-     *
-     * @param accessToken
-     * @return GetRateLimitResponse
-     */
+    /** {@inheritDoc} */
     @Override
     public GetRateLimitResponse getRateLimit(String accessToken) throws ApiException {
         String uri = buildUrlWithParams(GET_RATE_LIMIT.getUrl(), new HashMap<>());
@@ -2164,6 +2127,12 @@ public class DefaultKsefClient implements KSeFClient {
     }
 
     @Override
+    public TokenLimitsResponse getTokenLimits(String accessToken) throws ApiException {
+        var response = get(TOKEN_LIMITS.getUrl(), Map.of(AUTHORIZATION, BEARER + accessToken, ACCEPT, APPLICATION_JSON));
+        return getResponse(response, OK, TOKEN_LIMITS, TokenLimitsResponse.class);
+    }
+
+    @Override
     public GenerateTokenResponse generateKsefTokenRev2(KsefTokenRequestRev2 request, String accessToken) throws ApiException {
         var headers = Map.of(AUTHORIZATION, BEARER + accessToken, CONTENT_TYPE, APPLICATION_JSON, ACCEPT, APPLICATION_JSON);
         var response = post(TOKEN_GENERATE_REV2.getUrl(), request, headers);
@@ -2379,8 +2348,7 @@ public class DefaultKsefClient implements KSeFClient {
 
         additionalHeaders.forEach(builder::header);
 
-        if (body instanceof String) {
-            String stringBody = (String) body;
+        if (body instanceof String stringBody) {
             switch (method.toUpperCase()) {
                 case GET:
                     builder.GET();
@@ -2514,6 +2482,37 @@ public class DefaultKsefClient implements KSeFClient {
                 response.headers(),
                 response.body()
         ).getData();
+    }
+
+    @Override
+    public void createInternalId(CreateInternalIdRequest request, String accessToken) throws ApiException {
+        var headers = Map.of(AUTHORIZATION, BEARER + accessToken, CONTENT_TYPE, APPLICATION_JSON);
+        var response = post(INTERNAL_ID_CREATE.getUrl(), request, headers);
+        validResponse(response, NO_CONTENT, INTERNAL_ID_CREATE);
+    }
+
+    @Override
+    public void updateInternalId(String internalId, UpdateInternalIdRequest request, String accessToken) throws ApiException {
+        if (internalId == null || !internalId.matches("[0-9]{10}-[0-9]{5}")) {
+            throw new IllegalArgumentException("Expected internal ID in NIP-XXXXX format");
+        }
+        String uri = INTERNAL_ID_UPDATE.getUrl().replace("{internalId}", internalId);
+        var headers = Map.of(AUTHORIZATION, BEARER + accessToken, CONTENT_TYPE, APPLICATION_JSON);
+        var response = post(uri, request, headers);
+        validResponse(response, NO_CONTENT, INTERNAL_ID_UPDATE);
+    }
+
+    @Override
+    public QueryInternalIdsResponse queryInternalIds(QueryInternalIdsRequest request, String continuationToken,
+                                                     Integer pageSize, String accessToken) throws ApiException {
+        var headers = new HashMap<>(Map.of(AUTHORIZATION, BEARER + accessToken, CONTENT_TYPE, APPLICATION_JSON, ACCEPT, APPLICATION_JSON));
+        if (continuationToken != null) {
+            headers.put(CONTINUATION_TOKEN, continuationToken);
+        }
+        Map<String, String> params = pageSize == null ? Map.of() : Map.of(PAGE_SIZE, pageSize.toString());
+        var response = post(buildUrlWithParams(INTERNAL_IDS_QUERY.getUrl(), params),
+                request == null ? new QueryInternalIdsRequest() : request, headers);
+        return getResponse(response, OK, INTERNAL_IDS_QUERY, QueryInternalIdsResponse.class);
     }
 
     /**
@@ -2685,7 +2684,7 @@ public class DefaultKsefClient implements KSeFClient {
             try {
                 registration.listener().onResponseHeader(request.method(), request.uri().getRawPath(), name, values);
             } catch (RuntimeException e) {
-                LOGGER.warn("Listener for response header {} failed", name, e);
+                log.warn("Listener for response header {} failed", name, e);
             }
         }
     }

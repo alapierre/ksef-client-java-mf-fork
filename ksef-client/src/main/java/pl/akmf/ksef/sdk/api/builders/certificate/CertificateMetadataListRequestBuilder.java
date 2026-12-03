@@ -1,5 +1,6 @@
 package pl.akmf.ksef.sdk.api.builders.certificate;
 
+import pl.akmf.ksef.sdk.client.model.certificate.CertificateContextIdentifierType;
 import pl.akmf.ksef.sdk.client.model.certificate.CertificateListItemStatus;
 import pl.akmf.ksef.sdk.client.model.certificate.CertificateType;
 import pl.akmf.ksef.sdk.client.model.certificate.QueryCertificatesRequest;
@@ -12,6 +13,8 @@ public class CertificateMetadataListRequestBuilder {
     private CertificateType type;
     private CertificateListItemStatus status;
     private OffsetDateTime expiresAfter;
+    private CertificateContextIdentifierType contextIdentifierType;
+    private String contextIdentifierValue;
 
     public CertificateMetadataListRequestBuilder withCertificateSerialNumber(final String certificateSerialNumber) {
         this.certificateSerialNumber = certificateSerialNumber;
@@ -38,6 +41,19 @@ public class CertificateMetadataListRequestBuilder {
         return this;
     }
 
+    /**
+     * Filtruje po typie kontekstu i prefiksie wartości identyfikatora.
+     *
+     * @param type Typ kontekstu certyfikatu.
+     * @param valuePrefix Początkowa część wartości identyfikatora kontekstu.
+     * @return Ten obiekt budujący zapytanie.
+     */
+    public CertificateMetadataListRequestBuilder withContextIdentifier(CertificateContextIdentifierType type, String valuePrefix) {
+        this.contextIdentifierType = type;
+        this.contextIdentifierValue = valuePrefix;
+        return this;
+    }
+
     public QueryCertificatesRequest build() {
         QueryCertificatesRequest request = new QueryCertificatesRequest();
         request.setCertificateSerialNumber(certificateSerialNumber);
@@ -45,6 +61,8 @@ public class CertificateMetadataListRequestBuilder {
         request.setType(type);
         request.setStatus(status);
         request.setExpiresAfter(expiresAfter);
+        request.setContextIdentifierType(contextIdentifierType);
+        request.setContextIdentifierValue(contextIdentifierValue);
 
         return request;
     }

@@ -47,6 +47,9 @@ public final class CryptoUtils {
 
     /**
      * Computes SHA-256 over invoice XML and encodes it as Base64URL without padding.
+     *
+     * @param invoiceXml Original bytes of the invoice XML.
+     * @return The Base64URL-encoded digest.
      */
     public static String computeInvoiceHashBase64Url(byte[] invoiceXml) {
         try {

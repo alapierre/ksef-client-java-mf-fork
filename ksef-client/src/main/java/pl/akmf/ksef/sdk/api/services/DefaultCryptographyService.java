@@ -1,5 +1,6 @@
 package pl.akmf.ksef.sdk.api.services;
 
+import lombok.extern.slf4j.Slf4j;
 import org.bouncycastle.asn1.ASN1Encoding;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -15,8 +16,6 @@ import org.bouncycastle.pkcs.PKCS8EncryptedPrivateKeyInfo;
 import org.bouncycastle.pkcs.PKCSException;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
 import org.bouncycastle.pkcs.jcajce.JcePKCSPBEInputDecryptorProviderBuilder;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import pl.akmf.ksef.sdk.api.builders.certificate.CertificateBuilders;
 import pl.akmf.ksef.sdk.client.interfaces.CryptographyService;
 import pl.akmf.ksef.sdk.client.interfaces.KSeFClient;
@@ -80,6 +79,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 
+@Slf4j
 public class DefaultCryptographyService implements CryptographyService {
     private static final String AES_CBC_PKCS_5_PADDING = "AES/CBC/PKCS5Padding";
     private static final String AES_GCM_NO_PADDING = "AES/GCM/NoPadding";
@@ -100,7 +100,6 @@ public class DefaultCryptographyService implements CryptographyService {
     private static final String END_CERTIFICATE = "-----END CERTIFICATE-----";
     private static final String END_LINE = "\n";
     private static final String X_509 = "X.509";
-    private static final Logger log = LoggerFactory.getLogger(DefaultCryptographyService.class);
     private String symmetricKeyEncryptionPem;
     private PublicKeyCertificate symmetricKeyEncryption;
     private String ksefTokenPem;
@@ -152,14 +151,11 @@ public class DefaultCryptographyService implements CryptographyService {
 
         PublicKey publicKey = parsePublicKeyFromCertificatePem(this.ksefTokenPem);
 
-        switch (EncryptionMethod.valueOf(publicKey.getAlgorithm())) {
-            case RSA:
-                return encryptWithRSAUsingPublicKey(content, publicKey);
-            case ECDSA:
-                return encryptWithECDsaUsingPublicKey(content, publicKey);
-            default:
-                throw new SystemKSeFSDKException("Unsupported key algorithm: " + publicKey.getAlgorithm());
-        }
+        return switch (EncryptionMethod.valueOf(publicKey.getAlgorithm())) {
+            case RSA -> encryptWithRSAUsingPublicKey(content, publicKey);
+            case ECDSA -> encryptWithECDsaUsingPublicKey(content, publicKey);
+            default -> throw new SystemKSeFSDKException("Unsupported key algorithm: " + publicKey.getAlgorithm());
+        };
     }
 
     @Override
@@ -169,14 +165,11 @@ public class DefaultCryptographyService implements CryptographyService {
                 .getBytes(StandardCharsets.UTF_8);
 
         PublicKey publicKey = parsePublicKeyFromCertificatePem(this.ksefTokenPem);
-        switch (EncryptionMethod.valueOf(publicKey.getAlgorithm())) {
-            case RSA:
-                return encryptWithRSAUsingPublicKey(tokenWithTimestamp, publicKey);
-            case ECDSA:
-                return encryptWithECDsaUsingPublicKey(tokenWithTimestamp, publicKey);
-            default:
-                throw new SystemKSeFSDKException("Unsupported key algorithm: " + publicKey.getAlgorithm());
-        }
+        return switch (EncryptionMethod.valueOf(publicKey.getAlgorithm())) {
+            case RSA -> encryptWithRSAUsingPublicKey(tokenWithTimestamp, publicKey);
+            case ECDSA -> encryptWithECDsaUsingPublicKey(tokenWithTimestamp, publicKey);
+            default -> throw new SystemKSeFSDKException("Unsupported key algorithm: " + publicKey.getAlgorithm());
+        };
     }
 
     @Override
@@ -427,10 +420,9 @@ public class DefaultCryptographyService implements CryptographyService {
 
             Object object = parser.readObject();
 
-            if (!(object instanceof PKCS8EncryptedPrivateKeyInfo)) {
+            if (!(object instanceof PKCS8EncryptedPrivateKeyInfo encryptedKeyPair)) {
                 throw new IllegalArgumentException("Provided PEM is not an encrypted private key (BEGIN ENCRYPTED PRIVATE KEY)");
             }
-            PKCS8EncryptedPrivateKeyInfo encryptedKeyPair = (PKCS8EncryptedPrivateKeyInfo) object;
 
             InputDecryptorProvider decryptProvider = new JcePKCSPBEInputDecryptorProviderBuilder()
                     .setProvider(BC)
@@ -690,6 +682,7 @@ public class DefaultCryptographyService implements CryptographyService {
                 .withCommonName(certificateInfo.getCommonName())
                 .withSurname(certificateInfo.getSurname())
                 .withOrganizationName(certificateInfo.getOrganizationName())
+                .withOrganizationalUnitName(certificateInfo.getOrganizationalUnitName())
                 .withOrganizationIdentifier(certificateInfo.getOrganizationIdentifier())
                 .withCountryCode(certificateInfo.getCountryName())
                 .withSerialNumber(certificateInfo.getSerialNumber())

@@ -26,25 +26,80 @@ import java.util.Objects;
  */
 public interface JsonSerializer {
 
+    /**
+     * Serializes a value to JSON.
+     *
+     * @param value value to encode, including {@code null}
+     * @return the UTF-8 bytes of the JSON document
+     * @throws JsonSerializationException if the value cannot be encoded
+     */
     byte[] toJsonBytes(Object value) throws JsonSerializationException;
 
+    /**
+     * Reads one JSON value as the requested type.
+     *
+     * @param <T> deserialized value type
+     * @param json UTF-8 bytes of a JSON document
+     * @param type target type, including any generic type arguments
+     * @return the decoded value, or {@code null} for JSON {@code null} and a reference type
+     * @throws JsonSerializationException if the input is invalid JSON or incompatible with the target type
+     */
     <T> T fromJson(byte[] json, JsonType<T> type) throws JsonSerializationException;
 
+    /**
+     * Reads one JSON value as the requested type.
+     *
+     * @param <T> deserialized value type
+     * @param json UTF-8 bytes of a JSON document
+     * @param type target class
+     * @return the decoded value, or {@code null} for JSON {@code null} and a reference type
+     * @throws JsonSerializationException if the input is invalid JSON or incompatible with the target type
+     */
     default <T> T fromJson(byte[] json, Class<T> type) throws JsonSerializationException {
         return fromJson(json, JsonType.of(type));
     }
 
+    /**
+     * Serializes a value to JSON.
+     *
+     * @param value value to encode, including {@code null}
+     * @return the JSON document as a string
+     * @throws JsonSerializationException if the value cannot be encoded
+     */
     default String toJson(Object value) throws JsonSerializationException {
         return new String(toJsonBytes(value), StandardCharsets.UTF_8);
     }
 
+    /**
+     * Reads one JSON value as the requested type.
+     *
+     * @param <T> deserialized value type
+     * @param json JSON text
+     * @param type target class
+     * @return the decoded value, or {@code null} for JSON {@code null} and a reference type
+     * @throws JsonSerializationException if the input is invalid JSON or incompatible with the target type
+     */
     default <T> T fromJson(String json, Class<T> type) throws JsonSerializationException {
         return fromJson(Objects.requireNonNull(json, "json").getBytes(StandardCharsets.UTF_8), type);
     }
 
+    /**
+     * Reads one JSON value as the requested type.
+     *
+     * @param <T> deserialized value type
+     * @param json JSON text
+     * @param type target type, including any generic type arguments
+     * @return the decoded value, or {@code null} for JSON {@code null} and a reference type
+     * @throws JsonSerializationException if the input is invalid JSON or incompatible with the target type
+     */
     default <T> T fromJson(String json, JsonType<T> type) throws JsonSerializationException {
         return fromJson(Objects.requireNonNull(json, "json").getBytes(StandardCharsets.UTF_8), type);
     }
 
+    /**
+     * Returns the name identifying this serializer implementation.
+     *
+     * @return serializer name
+     */
     String name();
 }

@@ -17,6 +17,9 @@ import io.alapierre.ksef.json.annotation.JsonValue;
 public final class KsefJsonModule extends SimpleModule {
     private static final long serialVersionUID = 1L;
 
+    /**
+     * Creates the module that recognizes the KSeF JSON annotations.
+     */
     public KsefJsonModule() {
         super("KsefJsonModule");
     }

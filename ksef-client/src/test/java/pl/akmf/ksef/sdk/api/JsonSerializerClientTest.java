@@ -5,9 +5,13 @@ import io.alapierre.ksef.json.JsonSerializer;
 import io.alapierre.ksef.json.JsonType;
 import io.alapierre.ksef.json.jackson.JacksonJsonSerializer;
 import io.alapierre.ksef.json.gson.GsonJsonSerializer;
+import org.bouncycastle.asn1.x500.style.BCStyle;
+import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 import org.junit.Test;
+import pl.akmf.ksef.sdk.api.builders.certificate.CertificateMetadataListRequestBuilder;
+import pl.akmf.ksef.sdk.api.services.DefaultCryptographyService;
 import pl.akmf.ksef.sdk.client.interfaces.KSeFClient;
 import pl.akmf.ksef.sdk.client.interfaces.ResponseHeaderListener;
 import pl.akmf.ksef.sdk.client.interfaces.SystemWarningListener;
@@ -18,7 +22,11 @@ import pl.akmf.ksef.sdk.client.model.auth.AuthorTokenIdentifier;
 import pl.akmf.ksef.sdk.client.model.auth.KsefTokenRequestRev2;
 import pl.akmf.ksef.sdk.client.model.auth.QueryTokensFiltersRev2;
 import pl.akmf.ksef.sdk.client.model.auth.TokenPermissionType;
+import pl.akmf.ksef.sdk.client.model.certificate.CertificateContextIdentifierType;
 import pl.akmf.ksef.sdk.client.model.certificate.publickey.PublicKeyCertificate;
+import pl.akmf.ksef.sdk.client.model.internalid.CreateInternalIdRequest;
+import pl.akmf.ksef.sdk.client.model.internalid.QueryInternalIdsRequest;
+import pl.akmf.ksef.sdk.client.model.internalid.UpdateInternalIdRequest;
 import pl.akmf.ksef.sdk.client.model.exceptions.BadRequestApiException;
 import pl.akmf.ksef.sdk.client.model.exceptions.GoneApiException;
 import pl.akmf.ksef.sdk.client.model.exceptions.TooManyRequestsApiException;
@@ -72,6 +80,113 @@ public class JsonSerializerClientTest {
     };
 
     @Test
+    public void readsTokenLimitsInCurrentContext() throws Exception {
+        var http = new StubHttpClient(200, "{\"remaining\":88,\"limit\":100}");
+        KSeFClient client = new DefaultKsefClient(http, PROPERTIES, serializer);
+        var limits = client.getTokenLimits("access");
+        assertAuthenticatedRequest(http.lastRequest, "GET", "/v2/tokens/limits");
+        assertEquals(88, limits.getRemaining());
+        assertEquals(100, limits.getLimit());
+    }
+
+    @Test
+    public void createsAndRenamesInternalId() throws Exception {
+        var http = new StubHttpClient(204, "");
+        KSeFClient client = new DefaultKsefClient(http, PROPERTIES, serializer);
+        String id = "1251292101-11110";
+        client.createInternalId(new CreateInternalIdRequest(id, "Oddział"), "access");
+        assertAuthenticatedRequest(http.lastRequest, "POST", "/v2/internal-ids");
+        assertEquals(Map.of("id", id, "name", "Oddział"), serializer.fromJson(requestBody(http.lastRequest), Map.class));
+
+        client.updateInternalId(id, new UpdateInternalIdRequest("Łódź"), "access");
+        assertAuthenticatedRequest(http.lastRequest, "POST", "/v2/internal-ids/" + id);
+        assertEquals(Map.of("name", "Łódź"), serializer.fromJson(requestBody(http.lastRequest), Map.class));
+    }
+
+    @Test
+    public void pagesInternalIdsWithOptionalFilters() throws Exception {
+        var http = new StubHttpClient(200, """
+                {"internalIds":[{"id":"1251292101-11110","name":"Łódź","dateCreated":"2026-12-01T10:00:00Z"}],
+                 "continuationToken":"next"}
+                """);
+        KSeFClient client = new DefaultKsefClient(http, PROPERTIES, serializer);
+        var filters = new QueryInternalIdsRequest("1251292101-11110", "Łódź");
+        var first = client.queryInternalIds(filters, null, null, "access");
+        assertAuthenticatedRequest(http.lastRequest, "POST", "/v2/internal-ids/query");
+        assertEquals(Map.of("id", filters.getId(), "name", filters.getName()), serializer.fromJson(requestBody(http.lastRequest), Map.class));
+        assertNull(http.lastRequest.uri().getRawQuery());
+        assertTrue(http.lastRequest.headers().firstValue("x-continuation-token").isEmpty());
+        var item = first.getInternalIds().getFirst();
+        assertEquals(filters.getId(), item.getId());
+        assertEquals(filters.getName(), item.getName());
+        assertEquals(OffsetDateTime.parse("2026-12-01T10:00:00Z"), item.getDateCreated());
+
+        http.body = "{\"internalIds\":[],\"continuationToken\":\"\"}";
+        var last = client.queryInternalIds(filters, first.getContinuationToken(), 20, "access");
+        assertEquals("pageSize=20", http.lastRequest.uri().getRawQuery());
+        assertEquals("next", http.lastRequest.headers().firstValue("x-continuation-token").orElseThrow());
+        assertTrue(last.getInternalIds().isEmpty());
+        assertEquals("", last.getContinuationToken());
+        assertTrue(client.queryInternalIds(null, null, null, "access").getInternalIds().isEmpty());
+    }
+
+    @Test
+    public void carriesEnrollmentContextIntoRsaAndEcCertificateRequests() throws Exception {
+        var http = new StubHttpClient(200, "[]");
+        KSeFClient client = new DefaultKsefClient(http, PROPERTIES, serializer);
+        var crypto = new DefaultCryptographyService(client);
+        var identifiers = Map.of(CertificateContextIdentifierType.Nip, "5265877635",
+                CertificateContextIdentifierType.InternalId, "1251292101-11110",
+                CertificateContextIdentifierType.PeppolId, "PPL123456");
+        for (var entry : identifiers.entrySet()) {
+            String ou = entry.getKey().name().toLowerCase(Locale.ROOT) + "-" + entry.getValue();
+            http.body = serializer.toJson(Map.of("commonName", "Jan", "countryName", "PL", "organizationalUnitName", ou));
+            var info = client.getCertificateEnrollmentInfo(entry.getKey(), entry.getValue(), "access");
+            assertAuthenticatedRequest(http.lastRequest, "GET", "/v2/certificates/enrollments/data");
+            assertEquals(Set.of("contextIdentifierType=" + entry.getKey(), "contextIdentifierValue=" + entry.getValue()),
+                    Set.of(http.lastRequest.uri().getRawQuery().split("&")));
+            for (var csr : List.of(crypto.generateCsrWithRsa(info), crypto.generateCsrWithEcdsa(info))) {
+                var subject = new PKCS10CertificationRequest(csr.csr()).getSubject();
+                var units = subject.getRDNs(BCStyle.OU);
+                assertEquals(1, units.length);
+                assertFalse(units[0].isMultiValued());
+                assertEquals(ou, units[0].getFirst().getValue().toString());
+                assertEquals("Jan", subject.getRDNs(BCStyle.CN)[0].getFirst().getValue().toString());
+            }
+        }
+
+        http.body = "{\"commonName\":\"Jan\",\"countryName\":\"PL\"}";
+        var unrestricted = client.getCertificateEnrollmentInfo("access");
+        assertNull(http.lastRequest.uri().getRawQuery());
+        assertEquals(0, new PKCS10CertificationRequest(crypto.generateCsrWithEcdsa(unrestricted).csr())
+                .getSubject().getRDNs(BCStyle.OU).length);
+        assertThrows(SystemKSeFSDKException.class, () -> client.getCertificateEnrollmentInfo(
+                CertificateContextIdentifierType.Nip, "5265877635", "access"));
+        http.body = """
+                {"commonName":"Jan","countryName":"PL","organizationalUnitName":"internalid-1251292101-11110"}
+                """;
+        assertThrows(SystemKSeFSDKException.class, () -> client.getCertificateEnrollmentInfo(
+                CertificateContextIdentifierType.Nip, "5265877635", "access"));
+    }
+
+    @Test
+    public void filtersAndReadsCertificateContext() throws Exception {
+        var http = new StubHttpClient(200, """
+                {"certificates":[{"contextIdentifier":{"type":"InternalId","value":"1251292101-11110"}},{}],"hasMore":false}
+                """);
+        KSeFClient client = new DefaultKsefClient(http, PROPERTIES, serializer);
+        var filters = new CertificateMetadataListRequestBuilder()
+                .withContextIdentifier(CertificateContextIdentifierType.InternalId, "1251292101-").build();
+        var certificates = client.getCertificateMetadataList(filters, 10, 0, "access").getCertificates();
+        var body = serializer.fromJson(requestBody(http.lastRequest), Map.class);
+        assertEquals("InternalId", body.get("contextIdentifierType"));
+        assertEquals("1251292101-", body.get("contextIdentifierValue"));
+        assertEquals(CertificateContextIdentifierType.InternalId, certificates.getFirst().getContextIdentifier().getType());
+        assertEquals("1251292101-11110", certificates.getFirst().getContextIdentifier().getValue());
+        assertNull(certificates.get(1).getContextIdentifier());
+    }
+
+    @Test
     public void generatesTokenRev2WithValidityPeriod() throws Exception {
         var http = new StubHttpClient(202, """
                 {"referenceNumber":"ref-1","token":"generated-token"}
@@ -83,7 +198,7 @@ public class JsonSerializerClientTest {
 
         assertEquals("ref-1", generated.getReferenceNumber());
         assertEquals("generated-token", generated.getToken());
-        assertTokenRequest(http.lastRequest, "POST", "/v2/tokens/rev2");
+        assertAuthenticatedRequest(http.lastRequest, "POST", "/v2/tokens/rev2");
         assertEquals("application/json", http.lastRequest.headers().firstValue("Content-Type").orElseThrow());
         var body = serializer.fromJson(requestBody(http.lastRequest), Map.class);
         assertEquals(List.of("InvoiceRead"), body.get("permissions"));
@@ -116,7 +231,7 @@ public class JsonSerializerClientTest {
         var page = client.queryKsefTokensRev2(filters, "cursor", 20, "access");
         assertEquals("next", page.getContinuationToken());
         assertEquals(AuthenticationTokenRev2.Status.Failed, page.getTokens().getFirst().getStatus().getCode());
-        assertTokenRequest(http.lastRequest, "GET", "/v2/tokens/rev2");
+        assertAuthenticatedRequest(http.lastRequest, "GET", "/v2/tokens/rev2");
         assertEquals(Set.of("status=AwaitingApproval", "status=ApprovalExpired", "description=%C5%81%C3%B3d%C5%BA+%26+A",
                         "authorIdentifier=abc", "authorIdentifierType=Fingerprint", "pageSize=20",
                         "validFrom=2026-11-28T12%3A00%3A00%2B01%3A00", "validTo=2026-12-03T12%3A00%3A00%2B01%3A00"),
@@ -125,7 +240,7 @@ public class JsonSerializerClientTest {
 
         http.body = metadata;
         var token = client.getKsefTokenRev2("ref-1", "access");
-        assertTokenRequest(http.lastRequest, "GET", "/v2/tokens/rev2/ref-1");
+        assertAuthenticatedRequest(http.lastRequest, "GET", "/v2/tokens/rev2/ref-1");
         assertEquals("ref-1", token.getReferenceNumber());
         assertEquals(AuthenticationTokenRev2.AuthorType.Fingerprint, token.getAuthorIdentifier().getType().getCode());
         assertEquals(AuthenticationTokenRev2.ContextType.InternalId, token.getContextIdentifier().getType().getCode());
@@ -150,7 +265,7 @@ public class JsonSerializerClientTest {
 
         client.queryKsefTokens(List.of(AuthenticationTokenStatus.ACTIVE, AuthenticationTokenStatus.PENDING),
                 null, null, null, null, null, "access");
-        assertTokenRequest(http.lastRequest, "GET", "/v2/tokens");
+        assertAuthenticatedRequest(http.lastRequest, "GET", "/v2/tokens");
         assertEquals("status=Active&status=Pending", http.lastRequest.uri().getRawQuery());
     }
 
@@ -159,11 +274,11 @@ public class JsonSerializerClientTest {
         var http = new StubHttpClient(204, "");
         KSeFClient client = new DefaultKsefClient(http, PROPERTIES, serializer);
         client.approveKsefToken("ref-1", "access");
-        assertTokenRequest(http.lastRequest, "POST", "/v2/tokens/ref-1/approve");
+        assertAuthenticatedRequest(http.lastRequest, "POST", "/v2/tokens/ref-1/approve");
         assertEquals(0, requestBody(http.lastRequest).length);
 
         client.expireKsefTokenApproval("ref-2", "access");
-        assertTokenRequest(http.lastRequest, "POST", "/v2/testdata/tokens/ref-2/expire-approval");
+        assertAuthenticatedRequest(http.lastRequest, "POST", "/v2/testdata/tokens/ref-2/expire-approval");
         assertEquals(0, requestBody(http.lastRequest).length);
         http.status = 400;
         http.contentType = "application/problem+json";
@@ -171,7 +286,7 @@ public class JsonSerializerClientTest {
         assertThrows(BadRequestApiException.class, () -> client.approveKsefToken("ref-2", "access"));
     }
 
-    private static void assertTokenRequest(HttpRequest request, String method, String path) {
+    private static void assertAuthenticatedRequest(HttpRequest request, String method, String path) {
         assertEquals(method, request.method());
         assertEquals(path, request.uri().getPath());
         assertEquals("Bearer access", request.headers().firstValue("Authorization").orElseThrow());

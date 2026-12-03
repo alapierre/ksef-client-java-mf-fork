@@ -18,31 +18,31 @@ import java.time.Instant;
 
 public interface CryptographyService {
     /**
-     * Zwraca dane szyfrowania, w tym klucz szyfrowania, wektor IV i zaszyfrowany klucz.
+     * Przygotowuje dane szyfrowania sesji KSeF.
      *
-     * @return
-     * @throws SystemKSeFSDKException
+     * @return Klucz AES, wektor inicjalizujący i dane zaszyfrowanego klucza do wniosku o otwarcie sesji.
+     * @throws SystemKSeFSDKException jeśli nie uda się wygenerować danych sesji lub zaszyfrować klucza AES.
      */
     EncryptionData getEncryptionData() throws SystemKSeFSDKException;
 
     /**
-     * Zwraca zaszyfrowany token KSeF przy użyciu algorytmu RSA z publicznym kluczem.
+     * Szyfruje token KSeF wraz ze znacznikiem czasu wyzwania przy użyciu RSA.
      *
-     * @param ksefToken
-     * @param challengeTimestamp
-     * @return
-     * @throws SystemKSeFSDKException
+     * @param ksefToken Token KSeF używany do uwierzytelnienia.
+     * @param challengeTimestamp Znacznik czasu wyzwania uwierzytelniającego zwrócony przez KSeF.
+     * @return Zaszyfrowane bajty tokena i znacznika czasu.
+     * @throws SystemKSeFSDKException jeśli nie uda się odczytać klucza KSeF lub zaszyfrować danych.
      */
     @Deprecated
     byte[] encryptKsefTokenWithRSAUsingPublicKey(String ksefToken, Instant challengeTimestamp) throws SystemKSeFSDKException;
 
     /**
-     * Zwraca zaszyfrowany token KSeF przy użyciu algorytmu ECIes z publicznym kluczem.
+     * Szyfruje token KSeF wraz ze znacznikiem czasu wyzwania przy użyciu ECIES.
      *
-     * @param ksefToken
-     * @param challengeTimestamp
-     * @return
-     * @throws SystemKSeFSDKException
+     * @param ksefToken Token KSeF używany do uwierzytelnienia.
+     * @param challengeTimestamp Znacznik czasu wyzwania uwierzytelniającego zwrócony przez KSeF.
+     * @return Zaszyfrowane bajty tokena i znacznika czasu.
+     * @throws SystemKSeFSDKException jeśli nie uda się odczytać klucza KSeF lub zaszyfrować danych.
      */
     @Deprecated
     byte[] encryptKsefTokenWithECDsaUsingPublicKey(String ksefToken, Instant challengeTimestamp) throws SystemKSeFSDKException;
@@ -52,21 +52,21 @@ public interface CryptographyService {
     byte[] encryptUsingPublicKey(byte[] content);
 
     /**
-     * Zwraca zaszyfrowany content przy użyciu algorytmu RSA z publicznym kluczem.
+     * Szyfruje dane kluczem publicznym KSeF przy użyciu RSA.
      *
-     * @param content
-     * @return
-     * @throws SystemKSeFSDKException
+     * @param content Bajty do zaszyfrowania.
+     * @return Zaszyfrowane bajty.
+     * @throws SystemKSeFSDKException jeśli nie uda się odczytać klucza KSeF lub zaszyfrować danych.
      */
     @Deprecated
     byte[] encryptWithRSAUsingPublicKey(byte[] content) throws SystemKSeFSDKException;
 
     /**
-     * Zwraca zaszyfrowany content przy użyciu algorytmu ECIes z publicznym kluczem.
+     * Szyfruje dane kluczem publicznym KSeF przy użyciu ECIES.
      *
-     * @param content
-     * @return
-     * @throws SystemKSeFSDKException
+     * @param content Bajty do zaszyfrowania.
+     * @return Zaszyfrowane bajty.
+     * @throws SystemKSeFSDKException jeśli nie uda się odczytać klucza KSeF lub zaszyfrować danych.
      */
     @Deprecated
     byte[] encryptWithECDsaUsingPublicKey(byte[] content) throws SystemKSeFSDKException;
@@ -98,7 +98,7 @@ public interface CryptographyService {
      * @param key     - Klucz symetryczny
      * @param iv      - Wektor IV klucza symetrycznego
      * @return Zaszyfrowany plik w formie byte array
-     * @throws SystemKSeFSDKException
+     * @throws SystemKSeFSDKException jeśli nie uda się zainicjalizować szyfru lub zaszyfrować danych.
      */
     byte[] encryptBytesWithAES256(byte[] content, byte[] key, byte[] iv) throws SystemKSeFSDKException;
 
@@ -107,25 +107,25 @@ public interface CryptographyService {
      * @param output - strumień wyjściowy zaszyfrowany
      * @param key    - Klucz symetryczny
      * @param iv     - Wektor IV klucza symetrycznego
-     * @throws SystemKSeFSDKException
+     * @throws SystemKSeFSDKException jeśli nie uda się zainicjalizować szyfru lub przetworzyć strumienia.
      */
     void encryptStreamWithAES256(InputStream input, OutputStream output, byte[] key, byte[] iv) throws SystemKSeFSDKException;
 
     /**
-     * Generuje żądanie podpisania certyfikatu (CSR) na podstawie przekazanych informacji o certyfikacie.
+     * Generuje parę kluczy RSA i podpisuje wniosek certyfikacyjny.
      *
-     * @param certificateInfo
-     * @return Zwraca CSR oraz klucz prywatny, oba zakodowane w formacie Base64
-     * @throws SystemKSeFSDKException
+     * @param certificateInfo Dane podmiotu pobrane z KSeF, w tym opcjonalny atrybut OU ograniczający kontekst certyfikatu.
+     * @return Wniosek PKCS#10 i klucz prywatny PKCS#8, oba w postaci bajtów DER.
+     * @throws SystemKSeFSDKException jeśli nie uda się wygenerować kluczy, podpisać lub zakodować wniosku.
      */
     CsrResult generateCsrWithRsa(CertificateEnrollmentsInfoResponse certificateInfo) throws SystemKSeFSDKException;
 
     /**
-     * Generuje żądanie podpisania certyfikatu (CSR) z użyciem krzywej eliptycznej (EC) na podstawie przekazanych informacji o certyfikacie.
+     * Generuje parę kluczy EC i podpisuje wniosek certyfikacyjny.
      *
-     * @param certificateInfo
-     * @return Zwraca CSR oraz klucz prywatny, oba zakodowane w Base64 w formacie DER
-     * @throws SystemKSeFSDKException
+     * @param certificateInfo Dane podmiotu pobrane z KSeF, w tym opcjonalny atrybut OU ograniczający kontekst certyfikatu.
+     * @return Wniosek PKCS#10 i klucz prywatny PKCS#8, oba w postaci bajtów DER.
+     * @throws SystemKSeFSDKException jeśli nie uda się wygenerować kluczy, podpisać lub zakodować wniosku.
      */
     CsrResult generateCsrWithEcdsa(CertificateEnrollmentsInfoResponse certificateInfo) throws SystemKSeFSDKException;
 
@@ -134,7 +134,7 @@ public interface CryptographyService {
      *
      * @param file - Plik w formie byte array
      * @return - FileMetadata
-     * @throws SystemKSeFSDKException
+     * @throws SystemKSeFSDKException jeśli algorytm SHA-256 jest niedostępny.
      */
     FileMetadata getMetaData(byte[] file) throws SystemKSeFSDKException;
 
@@ -143,66 +143,70 @@ public interface CryptographyService {
      *
      * @param inputStream - Strumień pliku.
      * @return - FileMetadata
-     * @throws SystemKSeFSDKException
+     * @throws SystemKSeFSDKException jeśli nie uda się odczytać strumienia lub obliczyć skrótu SHA-256.
      */
     FileMetadata getMetaData(InputStream inputStream) throws SystemKSeFSDKException;
 
     /**
-     * Zwraca klucz publiczny w formacie PublicKey na podstawie klucza w formacie String
+     * Odczytuje klucz publiczny z certyfikatu X.509.
      *
-     * @param certificatePem
-     * @return Zwraca klucz publiczny w formacie PublicKey na podstawie klucza w formacie String
-     * @throws SystemKSeFSDKException
+     * @param certificatePem Tekst certyfikatu w formacie PEM.
+     * @return Klucz publiczny zawarty w certyfikacie.
+     * @throws SystemKSeFSDKException jeśli nie uda się odczytać certyfikatu.
      */
     PublicKey parsePublicKeyFromCertificatePem(String certificatePem) throws SystemKSeFSDKException;
 
     /**
-     * Zwraca klucz prywatny w formacie PrivateKey na podstawie klucza w przechowywanego byte[] (zakodowanego w RSA)
+     * Odczytuje klucz prywatny RSA.
      *
-     * @param privateKey Zwraca klucz prywatny w formacie PrivateKey na podstawie klucza w przechowywanego byte[] (zakodowanego w RSA)
-     * @throws SystemKSeFSDKException
+     * @param privateKey Bajty DER niezaszyfrowanego klucza PKCS#8.
+     * @return Klucz prywatny RSA.
+     * @throws SystemKSeFSDKException jeśli nie uda się odtworzyć klucza z przekazanych danych.
      */
     PrivateKey parseRsaPrivateKeyFromPem(byte[] privateKey) throws SystemKSeFSDKException;
 
     /**
-     * Zwraca klucz prywatny w formacie PrivateKey na podstawie klucza w przechowywanego byte[] (zakodowanego w Ecdsa)
+     * Odczytuje klucz prywatny EC.
      *
-     * @param privateKey Zwraca klucz prywatny w formacie PrivateKey na podstawie klucza w przechowywanego byte[] (zakodowanego w Ecdsa)
-     * @throws SystemKSeFSDKException
+     * @param privateKey Bajty DER niezaszyfrowanego klucza PKCS#8.
+     * @return Klucz prywatny EC.
+     * @throws SystemKSeFSDKException jeśli nie uda się odtworzyć klucza z przekazanych danych.
      */
     PrivateKey parseEcdsaPrivateKeyFromPem(byte[] privateKey) throws SystemKSeFSDKException;
 
     /**
-     * Zwraca klucz prywatny w formacie PrivateKey na podstawie klucza w przechowywanego byte[] (zakodowanego w Ecdsa)
+     * Odszyfrowuje klucz prywatny zapisany jako PKCS#8.
      *
-     * @param pemBytes
-     * @param password Zwraca klucz prywatny w formacie PrivateKey na podstawie klucza w przechowywanego byte[] (zakodowanego w Ecdsa)
-     * @throws SystemKSeFSDKException
+     * @param pemBytes Bajty PEM z blokiem {@code ENCRYPTED PRIVATE KEY}.
+     * @param password Hasło do odszyfrowania klucza.
+     * @return Odszyfrowany klucz prywatny.
+     * @throws SystemKSeFSDKException jeśli nie uda się odczytać lub odszyfrować klucza.
+     * @throws IllegalArgumentException jeśli blok PEM nie zawiera zaszyfrowanego klucza PKCS#8.
      */
     PrivateKey parseEncryptedEcdsaPrivateKeyFromPem(byte[] pemBytes, char[] password);
 
     /**
-     * Zwraca certyfikat w formacie X509Certificate na podstawie tablicy byte zawierającej certyfikat
+     * Odczytuje certyfikat X.509 z tablicy bajtów.
      *
-     * @param certBytes Zwraca certyfikat w formacie X509Certificate na podstawie tablicy byte zawierającej certyfikat
-     * @throws SystemKSeFSDKException
+     * @param certBytes Dane zakodowanego certyfikatu X.509.
+     * @return Odczytany certyfikat.
+     * @throws CertificateException jeśli dane nie zawierają poprawnego certyfikatu X.509.
      */
     X509Certificate parseCertificateFromBytes(byte[] certBytes) throws CertificateException;
 
     /**
-     * Zwraca certyfikat w formacie X509Certificate na podstawie pem zawierającego certyfikat
+     * Odczytuje certyfikat X.509 z tekstu PEM.
      *
-     * @param pem Zwraca certyfikat w formacie X509Certificate na podstawie pem zawierającego certyfikat
-     * @throws CertificateException
+     * @param pem Treść certyfikatu zakodowana w Base64, opcjonalnie z nagłówkiem i stopką PEM.
+     * @return Odczytany certyfikat.
+     * @throws CertificateException jeśli zdekodowane dane nie zawierają poprawnego certyfikatu X.509.
+     * @throws IllegalArgumentException jeśli treść certyfikatu nie jest poprawnym Base64.
      */
     X509Certificate parseCertificate(String pem) throws CertificateException;
 
     /**
-     * Inicjuje pobranie certyfikat z API KSEF
-     * <p>
-     * Inicjuje pobranie certyfikat z API KSEF
-     *
-     * @throws SystemKSeFSDKException
+     * Pobiera certyfikaty kluczy publicznych z KSeF. Jeśli pobranie się nie powiedzie,
+     * usługa przechodzi w tryb offline, a przyczynę zwraca {@link #getOfflineModeCause()}.
      */
     void initCryptographyService();
 

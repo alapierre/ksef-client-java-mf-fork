@@ -1,5 +1,7 @@
 package pl.akmf.ksef.sdk.api.builders.certificate;
 
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.X500NameBuilder;
@@ -21,6 +23,13 @@ public class CertificateBuilders {
     public CertificateBuilders withOrganizationIdentifier(String organizationIdentifier) {
         if (StringUtils.isNotBlank(organizationIdentifier)) {
             nameBuilder.addRDN(BCStyle.ORGANIZATION_IDENTIFIER, organizationIdentifier);
+        }
+        return this;
+    }
+
+    public CertificateBuilders withOrganizationalUnitName(String organizationalUnitName) {
+        if (organizationalUnitName != null) {
+            nameBuilder.addRDN(BCStyle.OU, organizationalUnitName);
         }
         return this;
     }
@@ -101,15 +110,9 @@ public class CertificateBuilders {
         return build();
     }
 
+    @Getter
+    @RequiredArgsConstructor
     public static class X500NameHolder {
         private final X500Name x500Name;
-
-        public X500NameHolder(X500Name x500Name) {
-            this.x500Name = x500Name;
-        }
-
-        public X500Name getX500Name() {
-            return this.x500Name;
-        }
     }
 }

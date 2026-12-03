@@ -55,6 +55,11 @@ public class OpenBatchSessionRequestBuilder {
     /**
      * Configures metadata for an archive prepared by the caller. This builder does not convert
      * the archive between ZIP and TAR.GZ formats.
+     *
+     * @param fileSize Size of the compressed archive in bytes before encryption.
+     * @param fileHash Base64-encoded SHA-256 digest of the archive before encryption.
+     * @param compressionType Compression format used to prepare the archive.
+     * @return This builder.
      */
     public OpenBatchSessionRequestBuilder withBatchFile(long fileSize, String fileHash,
                                                         CompressionType compressionType) {

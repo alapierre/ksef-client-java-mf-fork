@@ -1,5 +1,11 @@
 package pl.akmf.ksef.sdk.api;
 
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
+
+/** Ścieżki endpointów KSeF i identyfikatory operacji używane przy obsłudze błędów API. */
+@Getter
+@RequiredArgsConstructor
 public enum Url {
     AUTH_CHALLENGE("auth/challenge", "apiV2AuthChallengePost"),
     JWT_TOKEN_REFRESH("auth/token/refresh", "apiV2AuthTokenRefreshPost"),
@@ -92,6 +98,11 @@ public enum Url {
 
     PEPPOL_QUERY("peppol/query", "peppolQuery"),
 
+    INTERNAL_ID_CREATE("internal-ids", "apiV2InternalIdsPost"),
+    INTERNAL_ID_UPDATE("internal-ids/{internalId}", "apiV2InternalIdsInternalIdPost"),
+    INTERNAL_IDS_QUERY("internal-ids/query", "apiV2InternalIdsQueryPost"),
+
+    TOKEN_LIMITS("tokens/limits", "apiV2TokensLimitsGet"),
     TOKEN_GENERATE_REV2("tokens/rev2", "apiV2TokensRev2Post"),
     TOKEN_LIST_REV2("tokens/rev2", "apiV2TokensRev2Get"),
     TOKEN_STATUS_REV2("tokens/rev2/{referenceNumber}", "apiV2TokensRev2ReferenceNumberGet"),
@@ -112,17 +123,4 @@ public enum Url {
 
     private final String url;
     private final String operationId;
-
-    Url(String url, String operationId) {
-        this.url = url;
-        this.operationId = operationId;
-    }
-
-    public String getUrl() {
-        return url;
-    }
-
-    public String getOperationId() {
-        return operationId;
-    }
 }

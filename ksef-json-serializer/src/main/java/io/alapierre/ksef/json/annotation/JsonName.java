@@ -13,5 +13,10 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.FIELD, ElementType.METHOD})
 public @interface JsonName {
+    /**
+     * Specifies the property name in the JSON document.
+     *
+     * @return JSON property name
+     */
     String value();
 }

@@ -18,6 +18,8 @@ import pl.akmf.ksef.sdk.client.model.auth.QueryTokensFiltersRev2;
 import pl.akmf.ksef.sdk.client.model.auth.QueryTokensResponse;
 import pl.akmf.ksef.sdk.client.model.auth.QueryTokensResponseRev2;
 import pl.akmf.ksef.sdk.client.model.auth.SignatureResponse;
+import pl.akmf.ksef.sdk.client.model.auth.TokenLimitsResponse;
+import pl.akmf.ksef.sdk.client.model.certificate.CertificateContextIdentifierType;
 import pl.akmf.ksef.sdk.client.model.certificate.CertificateEnrollmentResponse;
 import pl.akmf.ksef.sdk.client.model.certificate.CertificateEnrollmentStatusResponse;
 import pl.akmf.ksef.sdk.client.model.certificate.CertificateEnrollmentsInfoResponse;
@@ -36,6 +38,10 @@ import pl.akmf.ksef.sdk.client.model.collectiveidentifier.CollectiveIdentifiersQ
 import pl.akmf.ksef.sdk.client.model.collectiveidentifier.CollectiveIdentifiersQueryResponse;
 import pl.akmf.ksef.sdk.client.model.collectiveidentifier.GenerateCollectiveIdentifierRequest;
 import pl.akmf.ksef.sdk.client.model.collectiveidentifier.GenerateCollectiveIdentifierResponse;
+import pl.akmf.ksef.sdk.client.model.internalid.CreateInternalIdRequest;
+import pl.akmf.ksef.sdk.client.model.internalid.QueryInternalIdsRequest;
+import pl.akmf.ksef.sdk.client.model.internalid.QueryInternalIdsResponse;
+import pl.akmf.ksef.sdk.client.model.internalid.UpdateInternalIdRequest;
 import pl.akmf.ksef.sdk.client.model.invoice.InitAsyncInvoicesQueryResponse;
 import pl.akmf.ksef.sdk.client.model.invoice.InvoiceDownloadResponse;
 import pl.akmf.ksef.sdk.client.model.invoice.InvoiceExportRequest;
@@ -121,6 +127,9 @@ public interface KSeFClient {
     /**
      * Registers a listener for one HTTP response header, independently of header capture.
      * Header names are case-insensitive. Registering the same pair twice has no additional effect.
+     *
+     * @param headerName Case-insensitive HTTP response header name.
+     * @param listener Callback invoked when the response contains the specified header.
      * @throws IllegalArgumentException if headerName is not an HTTP field name
      * @throws UnsupportedOperationException if this client implementation does not support listeners
      */
@@ -130,6 +139,9 @@ public interface KSeFClient {
 
     /**
      * Removes the listener for this header only. A notification already in progress may still reach it.
+     *
+     * @param headerName Case-insensitive HTTP response header name.
+     * @param listener Previously registered callback for this header.
      * @throws UnsupportedOperationException if this client implementation does not support listeners
      */
     default void removeResponseHeaderListener(String headerName, ResponseHeaderListener listener) {
@@ -139,6 +151,8 @@ public interface KSeFClient {
     /**
      * Registers a listener for responses containing X-System-Warning. Registration is independent
      * of header capture. Registering the same listener more than once has no additional effect.
+     *
+     * @param listener Callback that receives the values of the X-System-Warning header.
      * @throws UnsupportedOperationException if this client implementation does not support listeners
      */
     default void addSystemWarningListener(SystemWarningListener listener) {
@@ -147,6 +161,8 @@ public interface KSeFClient {
 
     /**
      * Removes a registered listener. A notification already in progress may still reach it.
+     *
+     * @param listener Previously registered system warning callback.
      * @throws UnsupportedOperationException if this client implementation does not support listeners
      */
     default void removeSystemWarningListener(SystemWarningListener listener) {
@@ -169,6 +185,7 @@ public interface KSeFClient {
      *
      * @param body       - OpenBatchSessionRequest - schemat wysyłanych faktur, informacje o paczce faktur oraz informacje o kluczu używanym do szyfrowania.
      * @param upoVersion - Opcjonalna wersja formatu UPO. Dostępne wartości: "upo-v4-3". Generuje nagłówek X-KSeF-Feature z odpowiednią wartością. Domyślnie: v4-2 (v4-3 od 05.01.2026).
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return OpenBatchSessionResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -178,11 +195,18 @@ public interface KSeFClient {
 
     /**
      * Otwiera sesję wsadową bez opcjonalnego nagłówka X-KSeF-Feature.
+     *
+     * @param body Kod formularza faktur, metadane paczki i dane szyfrowania sesji wsadowej.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      */
     OpenBatchSessionResponse openBatchSession(OpenBatchSessionRequest body, String accessToken) throws ApiException;
 
     /**
      * Otwiera sesję wsadową z opcjonalną funkcją API przekazywaną w X-KSeF-Feature.
+     *
+     * @param body Kod formularza faktur, metadane paczki i dane szyfrowania sesji wsadowej.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @param feature Opcjonalna wartość nagłówka {@code X-KSeF-Feature}.
      */
     OpenBatchSessionResponse openBatchSession(OpenBatchSessionRequest body, String accessToken, String feature) throws ApiException;
 
@@ -191,6 +215,7 @@ public interface KSeFClient {
      * Zamyka sesję wsadową, rozpoczyna procesowanie paczki faktur i generowanie UPO dla prawidłowych faktur oraz zbiorczego UPO dla sesji.
      *
      * @param referenceNumber - Numer referencyjny sesji wsadowej.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
      */
@@ -199,18 +224,18 @@ public interface KSeFClient {
     /**
      * Wysłanie części paczki faktur
      *
-     * @param openBatchSessionResponse
-     * @param parts                    - Kolekcja trzymająca informacje o partach
-     * @throws ApiException
+     * @param openBatchSessionResponse Odpowiedź z otwarcia sesji zawierająca adresy i nagłówki do wysłania poszczególnych części.
+     * @param parts Zaszyfrowane części paczki z numerami odpowiadającymi instrukcjom wysyłki.
+     * @throws ApiException jeśli wysłanie co najmniej jednej części paczki zakończy się błędem.
      */
     void sendBatchParts(OpenBatchSessionResponse openBatchSessionResponse, List<BatchPartSendingInfo> parts) throws ApiException;
 
     /**
      * Wysłanie części paczki faktur z wykorzystaniem strumienia.
      *
-     * @param openBatchSessionResponse
-     * @param parts                    - Kolekcja trzymająca informacje o partach
-     * @throws ApiException
+     * @param openBatchSessionResponse Odpowiedź z otwarcia sesji zawierająca adresy i nagłówki do wysłania poszczególnych części.
+     * @param parts Strumienie zaszyfrowanych części paczki z numerami odpowiadającymi instrukcjom wysyłki.
+     * @throws ApiException jeśli wysłanie co najmniej jednej części paczki zakończy się błędem.
      */
     void sendBatchPartsWithStream(OpenBatchSessionResponse openBatchSessionResponse, List<BatchPartStreamSendingInfo> parts) throws ApiException;
 
@@ -218,8 +243,9 @@ public interface KSeFClient {
      * Otwarcie sesji interaktywnej
      * Inicjalizacja wysyłki interaktywnej faktur.
      *
-     * @param body
+     * @param body Kod formularza faktury i dane szyfrowania sesji interaktywnej.
      * @param upoVersion - Opcjonalna wersja formatu UPO. Dostępne wartości: "upo-v4-3". Generuje nagłówek X-KSeF-Feature z odpowiednią wartością. Domyślnie: v4-2 (v4-3 od 05.01.2026).
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return OpenOnlineSessionResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -229,11 +255,18 @@ public interface KSeFClient {
 
     /**
      * Otwiera sesję interaktywną bez opcjonalnego nagłówka X-KSeF-Feature.
+     *
+     * @param body Kod formularza faktury i dane szyfrowania sesji interaktywnej.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      */
     OpenOnlineSessionResponse openOnlineSession(OpenOnlineSessionRequest body, String accessToken) throws ApiException;
 
     /**
      * Otwiera sesję interaktywną z opcjonalną funkcją API przekazywaną w X-KSeF-Feature.
+     *
+     * @param body Kod formularza faktury i dane szyfrowania sesji interaktywnej.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @param feature Opcjonalna wartość nagłówka {@code X-KSeF-Feature}.
      */
     OpenOnlineSessionResponse openOnlineSession(OpenOnlineSessionRequest body, String accessToken, String feature) throws ApiException;
 
@@ -242,6 +275,7 @@ public interface KSeFClient {
      * Zamyka sesję interaktywną i rozpoczyna generowanie zbiorczego UPO.
      *
      * @param referenceNumber - Numer referencyjny sesji
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
      */
@@ -253,6 +287,7 @@ public interface KSeFClient {
      *
      * @param referenceNumber - Numer referencyjny sesji
      * @param body            - SendInvoiceRequest - Zaszyfrowana faktura wraz z metadanymi.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return SendInvoiceResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -263,6 +298,7 @@ public interface KSeFClient {
      * Pobranie danych o limitach certyfikatów.
      * Zwraca informacje o limitach certyfikatów oraz informacje czy użytkownik może zawnioskować o certyfikat.
      *
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return CertificateLimitsResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -272,6 +308,7 @@ public interface KSeFClient {
     /**
      * Zwraca dane wymagane do przygotowania wniosku certyfikacyjnego.
      *
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return CertificateEnrollmentsInfoResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -279,9 +316,22 @@ public interface KSeFClient {
     CertificateEnrollmentsInfoResponse getCertificateEnrollmentInfo(String accessToken) throws ApiException;
 
     /**
+     * Pobiera dane do CSR dla wskazanego kontekstu, w tym atrybut OU używany przez generatory RSA i ECDSA.
+     *
+     * @param contextIdentifierType Typ kontekstu, do którego ma być ograniczony certyfikat.
+     * @param contextIdentifierValue Pełna wartość identyfikatora wybranego kontekstu.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     */
+    default CertificateEnrollmentsInfoResponse getCertificateEnrollmentInfo(CertificateContextIdentifierType contextIdentifierType,
+                                                                           String contextIdentifierValue, String accessToken) throws ApiException {
+        throw new UnsupportedOperationException("Context-restricted certificate enrollment is not supported");
+    }
+
+    /**
      * Przyjmuje wniosek certyfikacyjny i rozpoczyna jego przetwarzanie.
      *
      * @param body SendCertificateEnrollmentRequest
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return CertificateEnrollmentResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -292,6 +342,7 @@ public interface KSeFClient {
      * Zwraca informacje o statusie wniosku certyfikacyjnego.
      *
      * @param referenceNumber - Numer refrencyjny wniosku certyfikacyjnego.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return CertificateEnrollmentStatusResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -302,6 +353,7 @@ public interface KSeFClient {
      * Zwraca certyfikaty o podanych numerach seryjnych w formacie DER zakodowanym w Base64.
      *
      * @param body CertificateListRequest
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return CertificateListResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -313,6 +365,7 @@ public interface KSeFClient {
      *
      * @param body         CertificateRevokeRequest
      * @param serialNumber - Numer seryjny certyfikatu
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
      */
@@ -324,6 +377,7 @@ public interface KSeFClient {
      * @param body       CertificateMetadataListRequest
      * @param pageSize   - Ilość elementów na stronie (domyślnie 10)
      * @param pageOffset - Index strony wyników (domyślnie 0)
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return CertificateMetadataListResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -374,6 +428,7 @@ public interface KSeFClient {
      * Sprawdza bieżący status operacji uwierzytelniania dla podanego tokena.
      *
      * @param referenceNumber - Numer referencyjny otrzymany w wyniku inicjalizacji uwierzytelnienia.
+     * @param authenticationToken Token uwierzytelniający zwrócony przy rozpoczęciu operacji uwierzytelniania.
      * @return AuthStatus
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -384,6 +439,7 @@ public interface KSeFClient {
      * Pobranie tokena dostępowego.
      * Zwraca accessToken i refreshToken
      *
+     * @param authenticationToken Token uwierzytelniający zwrócony przy rozpoczęciu operacji uwierzytelniania.
      * @return AuthenticationOperationStatusResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -405,6 +461,7 @@ public interface KSeFClient {
      * Nadanie podmiotom uprawnień o charakterze upoważnień
      *
      * @param body GrantProxyEntityPermissionsRequest
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return PermissionsOperationResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -415,6 +472,7 @@ public interface KSeFClient {
      * Nadanie uprawnień w sposób pośredni
      *
      * @param body GrantIndirectEntityPermissionsRequest
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return PermissionsOperationResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -425,6 +483,7 @@ public interface KSeFClient {
      * Pobranie statusu operacji - uprawnienia
      *
      * @param referenceNumber - Numer referencyjny operacji.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return PermissionStatusInfo
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -437,6 +496,7 @@ public interface KSeFClient {
      * @param request    PersonPermissionsQueryRequest
      * @param pageOffset - Index strony wyników (domyślnie 0)
      * @param pageSize   - Ilość elementów na stronie (domyślnie 10)
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return QueryPersonPermissionsResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -449,6 +509,7 @@ public interface KSeFClient {
      * @param request    SubunitPermissionsQueryRequest
      * @param pageOffset - Index strony wyników (domyślnie 0)
      * @param pageSize   - Ilość elementów na stronie (domyślnie 10)
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return QuerySubunitPermissionsResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -461,6 +522,7 @@ public interface KSeFClient {
      * @param request    QueryPersonalGrantRequest
      * @param pageOffset - Index strony wyników (domyślnie 0)
      * @param pageSize   - Ilość elementów na stronie (domyślnie 10)
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return QueryPersonalGrantResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -473,6 +535,7 @@ public interface KSeFClient {
      *
      * @param pageOffset - Index strony wyników (domyślnie 0)
      * @param pageSize   - Ilość elementów na stronie (domyślnie 10)
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return QueryEntityRolesResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -483,8 +546,9 @@ public interface KSeFClient {
      * Wyszukiwanie uprawnień do obsługi faktur w bieżącym kontekście.
      *
      * @param request EntityPermissionsQueryRequest
-     * @param pageOffset
-     * @param pageSize
+     * @param pageOffset Numer strony wyników, liczony od zera.
+     * @param pageSize Liczba wyników na stronie.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return QueryEntityPermissionsResponse
      * @throws ApiException if fails to make API call
      */
@@ -496,6 +560,7 @@ public interface KSeFClient {
      * @param request    SubordinateEntityRolesQueryRequest
      * @param pageOffset - Index strony wyników (domyślnie 0)
      * @param pageSize   - Ilość elementów na stronie (domyślnie 10)
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return QuerySubordinateEntityRolesResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -508,6 +573,7 @@ public interface KSeFClient {
      * @param request    EntityAuthorizationPermissionsQueryRequest
      * @param pageOffset - Index strony wyników (domyślnie 0)
      * @param pageSize   - Ilość elementów na stronie (domyślnie 10)
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return QueryEntityAuthorizationPermissionsResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -520,6 +586,7 @@ public interface KSeFClient {
      * @param request    EuEntityPermissionsQueryRequest
      * @param pageOffset - Index strony wyników (domyślnie 0)
      * @param pageSize   - Ilość elementów na stronie (domyślnie 10)
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return QueryEuEntityPermissionsResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -530,6 +597,7 @@ public interface KSeFClient {
      * Nadanie uprawnień administratora podmiotu unijnego
      *
      * @param body GrantEUEntityPermissionsRequest
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return PermissionsOperationResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -540,6 +608,7 @@ public interface KSeFClient {
      * Nadanie uprawnień administratora podmiotu unijnego
      *
      * @param body GrantEUEntityRepresentativePermissionsRequest
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return PermissionsOperationResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -551,6 +620,7 @@ public interface KSeFClient {
      * Zwraca informacje o statusie sesji.
      *
      * @param referenceNumber - Numer referencyjny sesji
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return SessionStatusResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -563,6 +633,7 @@ public interface KSeFClient {
      *
      * @param referenceNumber        - Numer referencyjny sesji.
      * @param invoiceReferenceNumber - Numer referencyjny faktury.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return SessionInvoice
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -575,6 +646,7 @@ public interface KSeFClient {
      *
      * @param referenceNumber        - Numer referencyjny sesji
      * @param invoiceReferenceNumber - Numer referencyjny faktury
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return UPO w formie XML
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -587,6 +659,7 @@ public interface KSeFClient {
      *
      * @param referenceNumber - Numer referencyjny sesji
      * @param ksefNumber      - Numer KSeF faktuy
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return UPO w formie XML
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -599,6 +672,7 @@ public interface KSeFClient {
      *
      * @param referenceNumber    - Numer referencyjny sesji
      * @param upoReferenceNumber - Numer referencyjny UPO
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return Zbiorcze UPO w formie XML
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -612,6 +686,7 @@ public interface KSeFClient {
      * @param referenceNumber   - Numer referencyjny sesji
      * @param continuationToken - token kontynuacji
      * @param pageSize          - Ilość elementów na stronie (domyślnie 10)
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return SessionInvoicesResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -625,6 +700,7 @@ public interface KSeFClient {
      * @param referenceNumber   - Numer referencyjny sesji
      * @param continuationToken - token kontynuacji
      * @param pageSize          - Ilość elementów na stronie (domyślnie 10)
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return SessionInvoicesResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -635,6 +711,7 @@ public interface KSeFClient {
      * Nadanie osobom fizycznym uprawnień do pracy w KSeF
      *
      * @param request GrantPersonPermissionsRequest
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return PermissionsOperationResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -645,6 +722,7 @@ public interface KSeFClient {
      * Pobranie faktury po numerze KSeF
      *
      * @param ksefReferenceNumber - Numer KSeF faktury
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return Faktura w formie XML.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -672,6 +750,7 @@ public interface KSeFClient {
      * @param pageSize   - Ilość elementów na stronie (domyślnie 10)
      * @param sortOrder  - Kolejność sortowania wyników.
      * @param request    InvoicesQueryRequest - zestaw filtrów
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return QueryInvoicesReponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -682,6 +761,7 @@ public interface KSeFClient {
      * Rozpoczyna asynchroniczny proces wyszukiwania faktur w systemie KSeF na podstawie przekazanych filtrów
      *
      * @param request InvoicesAsynqQueryRequest - zestaw filtrów i informacja o szyfrowaniu
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return InitAsyncInvoicesQueryResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -693,6 +773,7 @@ public interface KSeFClient {
      * Umożliwia śledzenie postępu przetwarzania zapytania oraz pobranie gotowych paczek z wynikami, jeśli są już dostępne.
      *
      * @param referenceNumber - Numer referencyjny operacji.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return AsyncInvoicesQueryStatus
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -703,6 +784,7 @@ public interface KSeFClient {
      * Nadanie podmiotom uprawnień do pracy w KSeF
      *
      * @param body GrantEntityPermissionsRequest
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return PermissionsOperationResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -715,6 +797,7 @@ public interface KSeFClient {
      * Nadanie uprawnień administratora podmiotu podrzędnego
      *
      * @param body GrantSubUnitPermissionsRequest
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return PermissionsOperationResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -725,6 +808,7 @@ public interface KSeFClient {
      * Rozpoczyna asynchroniczną operację odbierania uprawnienia o podanym identyfikatorze.
      *
      * @param permissionId - Id uprawnienia.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return PermissionsOperationResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -736,6 +820,7 @@ public interface KSeFClient {
      * Ta metoda służy do odbierania uprawnień o charakterze upoważnień.
      *
      * @param permissionId - Id uprawnienia.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return PermissionsOperationResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -757,6 +842,7 @@ public interface KSeFClient {
      * Generuje nowy token KSeF.
      *
      * @param tokenRequest GenerateTokenRequest
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return GenerateTokenResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -767,8 +853,12 @@ public interface KSeFClient {
      * Pobranie listy wygenerowanych tokenów.
      *
      * @param statuses          - Statusy
+     * @param description Fragment opisu tokena do wyszukania (co najmniej 3 znaki).
+     * @param authorIdentifier Fragment identyfikatora twórcy tokena do wyszukania (co najmniej 3 znaki).
+     * @param authorIdentifierType Typ identyfikatora twórcy, w którym ma być wyszukany podany fragment.
      * @param continuationToken - Token do kontynuowania paginacji wyników
      * @param pageSize          - Ilość elementów na stronie (domyślnie 10)
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return QueryTokensResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -785,6 +875,7 @@ public interface KSeFClient {
      * Pobranie statusu tokena
      *
      * @param referenceNumber - Numer referencyjny tokena.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return AuthenticationToken
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -792,20 +883,44 @@ public interface KSeFClient {
     AuthenticationToken getKsefToken(String referenceNumber, String accessToken) throws ApiException;
 
     /**
+     * Zwraca limit tokenów i liczbę tokenów, które można jeszcze wygenerować w bieżącym kontekście.
+     *
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     */
+    default TokenLimitsResponse getTokenLimits(String accessToken) throws ApiException {
+        throw new UnsupportedOperationException("Token limits are not supported");
+    }
+
+    /**
      * Generuje token rev2. Daty są opcjonalne. Domyślnie token jest ważny przez 90 dni.
      * Wartość tokena jest zwracana tylko przy generowaniu.
+     *
+     * @param request Uprawnienia, opis i opcjonalny okres ważności nowego tokena.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      */
     default GenerateTokenResponse generateKsefTokenRev2(KsefTokenRequestRev2 request, String accessToken) throws ApiException {
         throw new UnsupportedOperationException("Token generation rev2 is not supported");
     }
 
-    /** Zwraca stronę metadanych tokenów rev2. Filtry, token kontynuacji i rozmiar strony są opcjonalne. */
+    /**
+     * Zwraca stronę metadanych tokenów rev2. Filtry, token kontynuacji i rozmiar strony są opcjonalne.
+     *
+     * @param filters Opcjonalne kryteria wyszukiwania tokenów, w tym statusy i daty ważności.
+     * @param continuationToken Token z poprzedniej strony wyników lub {@code null} dla pierwszej strony.
+     * @param pageSize Liczba wyników na stronie lub {@code null} dla domyślnej wartości 10.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     */
     default QueryTokensResponseRev2 queryKsefTokensRev2(QueryTokensFiltersRev2 filters, String continuationToken,
                                                         Integer pageSize, String accessToken) throws ApiException {
         throw new UnsupportedOperationException("Token listing rev2 is not supported");
     }
 
-    /** Pobiera metadane tokena wraz ze statusem, okresem ważności i ewentualną przyczyną błędu aktywacji. */
+    /**
+     * Pobiera metadane tokena wraz ze statusem, okresem ważności i ewentualną przyczyną błędu aktywacji.
+     *
+     * @param referenceNumber Numer referencyjny tokena KSeF.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     */
     default AuthenticationTokenRev2 getKsefTokenRev2(String referenceNumber, String accessToken) throws ApiException {
         throw new UnsupportedOperationException("Token status rev2 is not supported");
     }
@@ -813,12 +928,20 @@ public interface KSeFClient {
     /**
      * Zatwierdza token w statusie AwaitingApproval w sesji uwierzytelnionej Węzłem Krajowym lub podpisem XAdES.
      * Jeżeli okres ważności jeszcze się nie rozpoczął, po zatwierdzeniu token ma status NotYetActive.
+     *
+     * @param referenceNumber Numer referencyjny tokena KSeF.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      */
     default void approveKsefToken(String referenceNumber, String accessToken) throws ApiException {
         throw new UnsupportedOperationException("Token approval is not supported");
     }
 
-    /** Symuluje upływ terminu zatwierdzenia tokena AwaitingApproval na środowisku testowym. */
+    /**
+     * Symuluje upływ terminu zatwierdzenia tokena AwaitingApproval na środowisku testowym.
+     *
+     * @param referenceNumber Numer referencyjny tokena KSeF.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     */
     default void expireKsefTokenApproval(String referenceNumber, String accessToken) throws ApiException {
         throw new UnsupportedOperationException("Token approval expiry simulation is not supported");
     }
@@ -827,6 +950,7 @@ public interface KSeFClient {
      * Unieważnienie tokena.
      *
      * @param referenceNumber - Numer referencyjny tokena.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
      */
@@ -846,6 +970,7 @@ public interface KSeFClient {
      * @param request           SessionsQueryRequest
      * @param pageSize          - Ilość elementów na stronie (domyślnie 10)
      * @param continuationToken - Token do kontynuowania paginacji wyników
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return SessionsQueryResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -857,6 +982,7 @@ public interface KSeFClient {
      *
      * @param pageSize          - Ilość elementów na stronie (domyślnie 10)
      * @param continuationToken - Token do kontynuowania paginacji wyników
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return ActiveSessionsResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
@@ -868,6 +994,7 @@ public interface KSeFClient {
      * Unieważnienie sesji sprawia, że powiązany z nią refresh token przestaje działać i nie można już za jego pomocą uzyskać kolejnych access tokenów.
      * Aktywne access tokeny działają do czasu minięcia ich termin ważności.
      *
+     * @param accessToken Token sesji przeznaczonej do unieważnienia, przekazywany w nagłówku {@code Authorization}.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
      */
@@ -879,6 +1006,7 @@ public interface KSeFClient {
      * Aktywne access tokeny działają do czasu minięcia ich termin ważności.
      *
      * @param referenceNumber - Numer referencyjny sesji.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
      */
@@ -896,35 +1024,35 @@ public interface KSeFClient {
     /**
      * Zwraca wartości aktualnie obowiązujących limitów dla bieżącego kontekstu.
      *
-     * @param accessToken
-     * @return GetContextLimitResponse
-     * @throws ApiException
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @return Limity sesji interaktywnych, sesji wsadowych i identyfikatorów zbiorczych w bieżącym kontekście.
+     * @throws ApiException jeśli KSeF zwróci błąd podczas obsługi żądania.
      */
     GetContextLimitResponse getContextSessionLimit(String accessToken) throws ApiException;
 
     /**
-     * Zwraca wartoście aktualnie obowiązujących limitów dla bieżącego podmiotu.
+     * Zwraca wartości aktualnie obowiązujących limitów dla bieżącego podmiotu.
      *
-     * @param accessToken
-     * @return GetContextLimitResponse
-     * @throws ApiException
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @return Limity certyfikatów i wniosków certyfikacyjnych dla bieżącego podmiotu.
+     * @throws ApiException jeśli KSeF zwróci błąd podczas obsługi żądania.
      */
     GetSubjectLimitResponse getSubjectCertificateLimit(String accessToken) throws ApiException;
 
     /**
      * Zmienia wartości aktualnie obowiązujących limitów dla bieżącego kontekstu. Tylko na środowiskach testowych.
      *
-     * @param changeContextLimitRequest
-     * @param accessToken
-     * @throws ApiException
+     * @param changeContextLimitRequest Nowe limity sesji interaktywnych, sesji wsadowych lub identyfikatorów zbiorczych.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @throws ApiException jeśli KSeF zwróci błąd podczas obsługi żądania.
      */
     void changeContextLimitTest(ChangeContextLimitRequest changeContextLimitRequest, String accessToken) throws ApiException;
 
     /**
      * Ustawia w bieżącym kontekście wartości limitów api zgodne z profilem produkcyjnym. Dostępny tylko na środowisku TE.
      *
-     * @param accessToken
-     * @throws ApiException
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @throws ApiException jeśli KSeF zwróci błąd podczas obsługi żądania.
      */
     void restoreProductionRateLimitsAsync(String accessToken) throws ApiException;
 
@@ -932,8 +1060,9 @@ public interface KSeFClient {
      * Blokuje możliwość uwierzytelniania dla bieżącego kontekstu. Tylko na środowiskach testowych.
      * Zablokowanie kontekstu testowego w środowisku DEMO.
      *
-     * @param contextIdentifier
-     * @throws ApiException
+     * @param contextIdentifier Typ i wartość identyfikatora kontekstu, w którym należy zablokować uwierzytelnianie.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @throws ApiException jeśli KSeF zwróci błąd podczas obsługi żądania.
      */
     void blockContext(TestDataContextIdentifier contextIdentifier, String accessToken) throws ApiException;
 
@@ -941,8 +1070,9 @@ public interface KSeFClient {
      * Odblokowuje możliwość uwierzytelniania dla bieżącego kontekstu. Tylko na środowiskach testowych.
      * Odblokowanie kontekstu testowego w środowisku DEMO.
      *
-     * @param contextIdentifier
-     * @throws ApiException
+     * @param contextIdentifier Typ i wartość identyfikatora kontekstu, w którym należy przywrócić uwierzytelnianie.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @throws ApiException jeśli KSeF zwróci błąd podczas obsługi żądania.
      */
     void unblockContext(TestDataContextIdentifier contextIdentifier, String accessToken) throws ApiException;
 
@@ -950,8 +1080,9 @@ public interface KSeFClient {
      * Zmienia wartości aktualnie obowiązujących limitów żądań przesyłanych do API dla bieżącego kontekstu.
      * Tylko na środowisku testowym.
      *
-     * @param setRateLimitsRequest
-     * @throws ApiException
+     * @param setRateLimitsRequest Limity liczby żądań dla poszczególnych grup operacji API.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @throws ApiException jeśli KSeF zwróci błąd podczas obsługi żądania.
      */
     void setRateLimits(SetRateLimitsRequest setRateLimitsRequest, String accessToken) throws ApiException;
 
@@ -959,32 +1090,33 @@ public interface KSeFClient {
      * Przywraca wartości aktualnie obowiązujących limitów żądań przesyłanych do API dla bieżącego kontekstu do wartości domyślnych.
      * Tylko na środowiskach testowych.
      *
-     * @throws ApiException
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @throws ApiException jeśli KSeF zwróci błąd podczas obsługi żądania.
      */
     void restoreRateLimits(String accessToken) throws ApiException;
 
     /**
      * Zmienia wartości aktualnie obowiązujących limitów certyfikatów dla bieżącego podmiotu. Tylko na środowiskach testowych.
      *
-     * @param changeSubjectCertificateLimitRequest
-     * @param accessToken
-     * @throws ApiException
+     * @param changeSubjectCertificateLimitRequest Nowe limity wniosków i certyfikatów dla wskazanego typu identyfikatora podmiotu.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @throws ApiException jeśli KSeF zwróci błąd podczas obsługi żądania.
      */
     void changeSubjectLimitTest(ChangeSubjectCertificateLimitRequest changeSubjectCertificateLimitRequest, String accessToken) throws ApiException;
 
     /**
      * Przywraca wartości aktualnie obowiązujących limitów dla bieżącego kontekstu do wartości domyślnych. Tylko na środowiskach testowych.
      *
-     * @param accessToken
-     * @throws ApiException
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @throws ApiException jeśli KSeF zwróci błąd podczas obsługi żądania.
      */
     void resetContextLimitTest(String accessToken) throws ApiException;
 
     /**
      * Przywraca wartości aktualnie obowiązujących limitów dla bieżącego kontekstu do wartości domyślnych. Tylko na środowiskach testowych.
      *
-     * @param accessToken
-     * @throws ApiException
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     * @throws ApiException jeśli KSeF zwróci błąd podczas obsługi żądania.
      */
     void resetSubjectCertificateLimit(String accessToken) throws ApiException;
 
@@ -992,6 +1124,7 @@ public interface KSeFClient {
      * Tworzenie nowego podmiotu testowego. W przypadku grupy VAT i JST istnieje możliwość stworzenia jednostek podrzędnych. W wyniku takiego działania w systemie powstanie powiązanie między tymi podmiotami.
      * Metoda dostępna tylko na środowiskach testowych
      *
+     * @param testDataSubjectCreateRequest NIP i typ tworzonego podmiotu testowego oraz dane jego jednostek podrzędnych.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      */
     void createTestSubject(TestDataSubjectCreateRequest testDataSubjectCreateRequest) throws ApiException;
@@ -1000,6 +1133,7 @@ public interface KSeFClient {
      * Usuwanie podmiotu testowego. W przypadku grupy VAT i JST usunięte zostaną również jednostki podrzędne.
      * Metoda dostępna tylko na środowiskach testowych
      *
+     * @param testDataSubjectRemoveRequest NIP podmiotu testowego do usunięcia.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      */
     void removeTestSubject(TestDataSubjectRemoveRequest testDataSubjectRemoveRequest) throws ApiException;
@@ -1008,6 +1142,7 @@ public interface KSeFClient {
      * Tworzenie nowej osoby fizycznej, której system nadaje uprawnienia właścicielskie. Można również określić, czy osoba ta jest komornikiem – wówczas otrzyma odpowiednie uprawnienie egzekucyjne.
      * Metoda dostępna tylko na środowiskach testowych
      *
+     * @param testDataPersonCreateRequest Dane tworzonej osoby testowej, w tym NIP i PESEL.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      */
     void createTestPerson(TestDataPersonCreateRequest testDataPersonCreateRequest) throws ApiException;
@@ -1016,6 +1151,7 @@ public interface KSeFClient {
      * Usuwanie testowej osoby fizycznej. System automatycznie odbierze jej wszystkie uprawnienia.
      * Metoda dostępna tylko na środowiskach testowych
      *
+     * @param testDataPersonRemoveRequest NIP osoby testowej do usunięcia.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      */
     void removeTestPerson(TestDataPersonRemoveRequest testDataPersonRemoveRequest) throws ApiException;
@@ -1024,6 +1160,7 @@ public interface KSeFClient {
      * Nadawanie uprawnień testowemu podmiotowi lub osobie fizycznej, a także w ich kontekście.
      * Metoda dostępna tylko na środowiskach testowych
      *
+     * @param testDataPermissionRequest Identyfikatory kontekstu i podmiotu uprawnionego oraz lista nadawanych uprawnień.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      */
     void addTestPermission(TestDataPermissionRequest testDataPermissionRequest) throws ApiException;
@@ -1032,6 +1169,7 @@ public interface KSeFClient {
      * Odbieranie uprawnień nadanych testowemu podmiotowi lub osobie fizycznej, a także w ich kontekście.
      * Metoda dostępna tylko na środowiskach testowych
      *
+     * @param testDataPermissionRemoveRequest Identyfikatory kontekstu i podmiotu, któremu mają zostać odebrane uprawnienia.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      */
     void removeTestPermission(TestDataPermissionRemoveRequest testDataPermissionRemoveRequest) throws ApiException;
@@ -1040,6 +1178,7 @@ public interface KSeFClient {
      * Dodaje możliwość wysyłania faktur z załącznikiem przez wskazany podmiot
      * Metoda dostępna tylko na środowiskach testowych
      *
+     * @param testDataAttachmentRequest NIP podmiotu, któremu ma zostać przyznana możliwość wysyłania faktur z załącznikiem.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      */
     void addAttachmentPermissionTest(TestDataAttachmentRequest testDataAttachmentRequest) throws ApiException;
@@ -1048,6 +1187,7 @@ public interface KSeFClient {
      * Odbiera możliwość wysyłania faktur z załącznikiem przez wskazany podmiot
      * Metoda dostępna tylko na środowiskach testowych
      *
+     * @param testDataAttachmentRemoveRequest NIP podmiotu i planowana data zakończenia wysyłania faktur z załącznikiem.
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      */
     void removeAttachmentPermissionTest(TestDataAttachmentRemoveRequest testDataAttachmentRemoveRequest) throws ApiException;
@@ -1055,7 +1195,7 @@ public interface KSeFClient {
     /**
      * Zwraca wartości aktualnie obowiązujących limitów ilości żądań przesyłanych do API.
      *
-     * @param accessToken
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
      * @return GetRateLimitResponse
      */
     GetRateLimitResponse getRateLimit(String accessToken) throws ApiException;
@@ -1069,6 +1209,40 @@ public interface KSeFClient {
                                                List<String> errors);
 
     byte[] downloadPackagePart(InvoicePackagePart part);
+
+    /**
+     * Tworzy identyfikator wewnętrzny w bieżącym kontekście NIP.
+     *
+     * @param request Identyfikator wewnętrzny i nazwa tworzonej jednostki.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     */
+    default void createInternalId(CreateInternalIdRequest request, String accessToken) throws ApiException {
+        throw new UnsupportedOperationException("Internal ID creation is not supported");
+    }
+
+    /**
+     * Zmienia nazwę jednostki wskazanej przez identyfikator wewnętrzny.
+     *
+     * @param internalId Identyfikator jednostki, której nazwę należy zmienić.
+     * @param request Nowa nazwa jednostki.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     */
+    default void updateInternalId(String internalId, UpdateInternalIdRequest request, String accessToken) throws ApiException {
+        throw new UnsupportedOperationException("Internal ID update is not supported");
+    }
+
+    /**
+     * Pobiera stronę identyfikatorów. Filtry i token kontynuacji są opcjonalne. Rozmiar strony wynosi od 10 do 100, domyślnie 10.
+     *
+     * @param request Opcjonalne filtry identyfikatora i nazwy jednostki.
+     * @param continuationToken Token z poprzedniej strony wyników lub {@code null} dla pierwszej strony.
+     * @param pageSize Liczba wyników na stronie (10–100) lub {@code null} dla domyślnej wartości 10.
+     * @param accessToken Token dostępowy sesji KSeF przekazywany w nagłówku {@code Authorization}.
+     */
+    default QueryInternalIdsResponse queryInternalIds(QueryInternalIdsRequest request, String continuationToken,
+                                                      Integer pageSize, String accessToken) throws ApiException {
+        throw new UnsupportedOperationException("Internal ID listing is not supported");
+    }
 
     /**
      * Generowanie identyfikatora zbiorczego
