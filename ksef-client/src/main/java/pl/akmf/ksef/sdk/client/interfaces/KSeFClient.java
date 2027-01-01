@@ -1,16 +1,20 @@
 package pl.akmf.ksef.sdk.client.interfaces;
 
+import pl.akmf.ksef.sdk.api.services.SessionKeyRotation;
 import pl.akmf.ksef.sdk.client.model.ApiException;
+import pl.akmf.ksef.sdk.client.model.KsefErrors;
 import pl.akmf.ksef.sdk.client.model.UpoVersion;
 import pl.akmf.ksef.sdk.client.model.auth.AuthKsefTokenRequest;
 import pl.akmf.ksef.sdk.client.model.auth.AuthOperationStatusResponse;
 import pl.akmf.ksef.sdk.client.model.auth.AuthStatus;
+import pl.akmf.ksef.sdk.client.model.auth.AuthStatusRev2;
 import pl.akmf.ksef.sdk.client.model.auth.AuthenticationChallengeResponse;
 import pl.akmf.ksef.sdk.client.model.auth.AuthenticationToken;
 import pl.akmf.ksef.sdk.client.model.auth.AuthenticationTokenRev2;
 import pl.akmf.ksef.sdk.client.model.auth.AuthenticationTokenRefreshResponse;
 import pl.akmf.ksef.sdk.client.model.auth.AuthenticationTokenStatus;
 import pl.akmf.ksef.sdk.client.model.auth.AuthorTokenIdentifier;
+import pl.akmf.ksef.sdk.client.model.auth.ContextIdentifier;
 import pl.akmf.ksef.sdk.client.model.auth.GenerateTokenResponse;
 import pl.akmf.ksef.sdk.client.model.auth.KsefTokenRequest;
 import pl.akmf.ksef.sdk.client.model.auth.KsefTokenRequestRev2;
@@ -44,6 +48,7 @@ import pl.akmf.ksef.sdk.client.model.internalid.QueryInternalIdsResponse;
 import pl.akmf.ksef.sdk.client.model.internalid.UpdateInternalIdRequest;
 import pl.akmf.ksef.sdk.client.model.invoice.InitAsyncInvoicesQueryResponse;
 import pl.akmf.ksef.sdk.client.model.invoice.InvoiceDownloadResponse;
+import pl.akmf.ksef.sdk.client.model.invoice.InvoiceExportFilters;
 import pl.akmf.ksef.sdk.client.model.invoice.InvoiceExportRequest;
 import pl.akmf.ksef.sdk.client.model.invoice.InvoiceExportStatus;
 import pl.akmf.ksef.sdk.client.model.invoice.InvoicePackagePart;
@@ -81,11 +86,15 @@ import pl.akmf.ksef.sdk.client.model.permission.search.SubordinateEntityRolesQue
 import pl.akmf.ksef.sdk.client.model.permission.search.SubunitPermissionsQueryRequest;
 import pl.akmf.ksef.sdk.client.model.permission.subunit.SubunitPermissionsGrantRequest;
 import pl.akmf.ksef.sdk.client.model.session.AuthenticationListResponse;
+import pl.akmf.ksef.sdk.client.model.session.AuthenticationListResponseRev2;
+import pl.akmf.ksef.sdk.client.model.session.EncryptionData;
+import pl.akmf.ksef.sdk.client.model.session.FormCode;
 import pl.akmf.ksef.sdk.client.model.session.SessionInvoiceStatusResponse;
 import pl.akmf.ksef.sdk.client.model.session.SessionInvoicesResponse;
 import pl.akmf.ksef.sdk.client.model.session.SessionStatusResponse;
 import pl.akmf.ksef.sdk.client.model.session.SessionsQueryRequest;
 import pl.akmf.ksef.sdk.client.model.session.SessionsQueryResponse;
+import pl.akmf.ksef.sdk.client.model.session.batch.BatchFileInfo;
 import pl.akmf.ksef.sdk.client.model.session.batch.BatchPartSendingInfo;
 import pl.akmf.ksef.sdk.client.model.session.batch.BatchPartStreamSendingInfo;
 import pl.akmf.ksef.sdk.client.model.session.batch.OpenBatchSessionRequest;
@@ -110,6 +119,7 @@ import pl.akmf.ksef.sdk.client.peppol.PeppolProvidersListResponse;
 import pl.akmf.ksef.sdk.system.headerobservation.ResponseHeaderCaptureHandler;
 
 import java.util.List;
+import java.util.Objects;
 
 import static pl.akmf.ksef.sdk.client.Headers.X_SYSTEM_WARNING;
 
@@ -210,6 +220,19 @@ public interface KSeFClient {
      */
     OpenBatchSessionResponse openBatchSession(OpenBatchSessionRequest body, String accessToken, String feature) throws ApiException;
 
+    /** Otwiera sesję z jednokrotnym ponowieniem po odrzuceniu klucza MF. */
+    default OpenBatchSessionResponse openBatchSession(CryptographyService crypto, EncryptionData data,
+            FormCode form, BatchFileInfo batch, boolean offlineMode, String accessToken) throws ApiException {
+        return openBatchSession(crypto, data, form, batch, offlineMode, accessToken, null);
+    }
+
+    /** Zachowuje opcjonalny nagłówek X-KSeF-Feature przy ponowieniu. */
+    default OpenBatchSessionResponse openBatchSession(CryptographyService crypto, EncryptionData data,
+            FormCode form, BatchFileInfo batch, boolean offlineMode, String accessToken, String feature) throws ApiException {
+        return SessionKeyRotation.execute(crypto, data, info ->
+                openBatchSession(new OpenBatchSessionRequest(form, batch, info, offlineMode), accessToken, feature));
+    }
+
     /**
      * Zamknięcie sesji wsadowej.
      * Zamyka sesję wsadową, rozpoczyna procesowanie paczki faktur i generowanie UPO dla prawidłowych faktur oraz zbiorczego UPO dla sesji.
@@ -269,6 +292,19 @@ public interface KSeFClient {
      * @param feature Opcjonalna wartość nagłówka {@code X-KSeF-Feature}.
      */
     OpenOnlineSessionResponse openOnlineSession(OpenOnlineSessionRequest body, String accessToken, String feature) throws ApiException;
+
+    /** Otwiera sesję z jednokrotnym ponowieniem po odrzuceniu klucza MF. */
+    default OpenOnlineSessionResponse openOnlineSession(CryptographyService crypto, EncryptionData data,
+            FormCode form, String accessToken) throws ApiException {
+        return openOnlineSession(crypto, data, form, accessToken, null);
+    }
+
+    /** Zachowuje opcjonalny nagłówek X-KSeF-Feature przy ponowieniu. */
+    default OpenOnlineSessionResponse openOnlineSession(CryptographyService crypto, EncryptionData data,
+            FormCode form, String accessToken, String feature) throws ApiException {
+        return SessionKeyRotation.execute(crypto, data, info ->
+                openOnlineSession(new OpenOnlineSessionRequest(form, info), accessToken, feature));
+    }
 
     /**
      * Zamknięcie sesji interaktywnej
@@ -424,6 +460,38 @@ public interface KSeFClient {
      */
     SignatureResponse authenticateByKSeFToken(AuthKsefTokenRequest body) throws ApiException;
 
+    /** Szyfruje token dla wyzwania KSeF i rozpoczyna uwierzytelnianie z obsługą rotacji klucza MF. */
+    default SignatureResponse authenticateByKSeFToken(CryptographyService crypto, AuthenticationChallengeResponse challenge,
+                                                      ContextIdentifier context, String token) throws ApiException {
+        return authenticateByKSeFToken(crypto, challenge, context, token, null);
+    }
+
+    /**
+     * Po odrzuceniu klucza (21470) pobiera certyfikaty i ponawia żądanie tylko raz,
+     * szyfrując token dla tego samego wyzwania i zachowując politykę adresów IP.
+     */
+    default SignatureResponse authenticateByKSeFToken(CryptographyService crypto, AuthenticationChallengeResponse challenge,
+                                                      ContextIdentifier context, String token,
+                                                      AuthKsefTokenRequest.IpAddressPolicy ipAddressPolicy) throws ApiException {
+        Objects.requireNonNull(crypto, "crypto");
+        Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(token, "token");
+        var value = Objects.requireNonNull(challenge.getChallenge(), "challenge");
+        var timestamp = Objects.requireNonNull(challenge.getTimestamp(), "timestamp");
+        for (int attempt = 0; ; attempt++) {
+            var encrypted = crypto.encryptKsefTokenWithKeyId(token, timestamp, attempt > 0);
+            var request = new AuthKsefTokenRequest(value, context, encrypted.getEncryptedToken(),
+                    encrypted.getPublicKeyId(), ipAddressPolicy);
+            try {
+                return authenticateByKSeFToken(request);
+            } catch (ApiException e) {
+                if (attempt > 0 || !KsefErrors.isPublicKeyRejected(e)) {
+                    throw e;
+                }
+            }
+        }
+    }
+
     /**
      * Sprawdza bieżący status operacji uwierzytelniania dla podanego tokena.
      *
@@ -434,6 +502,11 @@ public interface KSeFClient {
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
      */
     AuthStatus getAuthStatus(String referenceNumber, String authenticationToken) throws ApiException;
+
+    /** Zwraca pełny status uwierzytelnienia rev2, w tym oryginalny kod kategorii metody. */
+    default AuthStatusRev2 getAuthStatusRev2(String referenceNumber, String authenticationToken) throws ApiException {
+        throw new UnsupportedOperationException("Authentication status rev2 is not supported");
+    }
 
     /**
      * Pobranie tokena dostępowego.
@@ -768,6 +841,13 @@ public interface KSeFClient {
      */
     InitAsyncInvoicesQueryResponse initAsyncQueryInvoice(InvoiceExportRequest request, String accessToken) throws ApiException;
 
+    /** Rozpoczyna eksport z obsługą rotacji klucza MF. Do odszyfrowania wyniku służy to samo data. */
+    default InitAsyncInvoicesQueryResponse initAsyncQueryInvoice(CryptographyService crypto, EncryptionData data,
+            InvoiceExportFilters filters, boolean onlyMetadata, String accessToken) throws ApiException {
+        return SessionKeyRotation.execute(crypto, data, info ->
+                initAsyncQueryInvoice(new InvoiceExportRequest(info, filters, onlyMetadata), accessToken));
+    }
+
     /**
      * Pobiera status wcześniej zainicjalizowanego zapytania asynchronicznego na podstawie identyfikatora operacji.
      * Umożliwia śledzenie postępu przetwarzania zapytania oraz pobranie gotowych paczek z wynikami, jeśli są już dostępne.
@@ -846,7 +926,9 @@ public interface KSeFClient {
      * @return GenerateTokenResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
+     * @deprecated Użyj {@link #generateKsefTokenRev2}. Koniec wsparcia endpointu: 30.09.2027.
      */
+    @Deprecated
     GenerateTokenResponse generateKsefToken(KsefTokenRequest tokenRequest, String accessToken) throws ApiException;
 
     /**
@@ -862,7 +944,9 @@ public interface KSeFClient {
      * @return QueryTokensResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
+     * @deprecated Użyj {@link #queryKsefTokensRev2}. Koniec wsparcia endpointu: 30.09.2027.
      */
+    @Deprecated
     QueryTokensResponse queryKsefTokens(List<AuthenticationTokenStatus> statuses,
                                         String description,
                                         String authorIdentifier,
@@ -879,7 +963,9 @@ public interface KSeFClient {
      * @return AuthenticationToken
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
+     * @deprecated Użyj {@link #getKsefTokenRev2}. Koniec wsparcia endpointu: 30.09.2027.
      */
+    @Deprecated
     AuthenticationToken getKsefToken(String referenceNumber, String accessToken) throws ApiException;
 
     /**
@@ -986,8 +1072,16 @@ public interface KSeFClient {
      * @return ActiveSessionsResponse
      * @throws ApiException - Nieprawidłowe żądanie. (400 Bad request)
      * @throws ApiException - Brak autoryzacji. (401 Unauthorized)
+     * @deprecated Użyj {@link #getActiveSessionsRev2}. Koniec wsparcia endpointu: 15.06.2027.
      */
+    @Deprecated
     AuthenticationListResponse getActiveSessions(Integer pageSize, String continuationToken, String accessToken) throws ApiException;
+
+    /** Pobiera stronę aktywnych sesji z pełną informacją o metodzie uwierzytelnienia rev2. */
+    default AuthenticationListResponseRev2 getActiveSessionsRev2(Integer pageSize, String continuationToken,
+                                                                  String accessToken) throws ApiException {
+        throw new UnsupportedOperationException("Active sessions rev2 are not supported");
+    }
 
     /**
      * Unieważnia sesję powiązaną z tokenem użytym do wywołania tej operacji.

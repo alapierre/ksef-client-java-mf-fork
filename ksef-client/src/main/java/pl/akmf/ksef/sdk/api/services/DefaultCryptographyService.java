@@ -20,7 +20,7 @@ import pl.akmf.ksef.sdk.api.builders.certificate.CertificateBuilders;
 import pl.akmf.ksef.sdk.client.interfaces.CryptographyService;
 import pl.akmf.ksef.sdk.client.interfaces.KSeFClient;
 import pl.akmf.ksef.sdk.client.model.ApiException;
-import pl.akmf.ksef.sdk.client.model.auth.EncryptionMethod;
+import pl.akmf.ksef.sdk.client.model.auth.EncryptedKsefToken;
 import pl.akmf.ksef.sdk.client.model.certificate.CertificateEnrollmentsInfoResponse;
 import pl.akmf.ksef.sdk.client.model.certificate.CsrResult;
 import pl.akmf.ksef.sdk.client.model.certificate.publickey.PublicKeyCertificate;
@@ -72,12 +72,17 @@ import java.security.spec.ECGenParameterSpec;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Optional;
+import java.util.Objects;
+
+import static pl.akmf.ksef.sdk.client.model.certificate.publickey.PublicKeyCertificateUsage.KSEFTOKENENCRYPTION;
+import static pl.akmf.ksef.sdk.client.model.certificate.publickey.PublicKeyCertificateUsage.SYMMETRICKEYENCRYPTION;
 
 @Slf4j
 public class DefaultCryptographyService implements CryptographyService {
@@ -100,14 +105,13 @@ public class DefaultCryptographyService implements CryptographyService {
     private static final String END_CERTIFICATE = "-----END CERTIFICATE-----";
     private static final String END_LINE = "\n";
     private static final String X_509 = "X.509";
-    private String symmetricKeyEncryptionPem;
+    private static final Duration REFRESH_MARGIN = Duration.ofMinutes(2);
     private PublicKeyCertificate symmetricKeyEncryption;
-    private String ksefTokenPem;
     private PublicKeyCertificate ksefToken;
     private final KSeFClient ksefClient;
     private String secureRandomAlgorithm = null;
-    private KsefIntegrationMode ksefIntegrationMode = KsefIntegrationMode.OFFLINE;
-    private Exception offlineModeCause = null;
+    private volatile KsefIntegrationMode ksefIntegrationMode = KsefIntegrationMode.OFFLINE;
+    private volatile Exception offlineModeCause = null;
 
     public DefaultCryptographyService(KSeFClient ksefClient) throws SystemKSeFSDKException {
         this.ksefClient = ksefClient;
@@ -122,54 +126,71 @@ public class DefaultCryptographyService implements CryptographyService {
 
     @Override
     public EncryptionData getEncryptionData() throws SystemKSeFSDKException {
-        validateServiceConfiguration();
         try {
-            PublicKey publicKey = parsePublicKeyFromCertificatePem(this.symmetricKeyEncryptionPem);
-
+            var certificate = currentCertificate(SYMMETRICKEYENCRYPTION);
             byte[] key = generateRandom256BitsKey();
-
             byte[] iv = generateRandom16BytesIv();
-
-            byte[] encryptedKey = encryptWithRSAUsingPublicKey(key, publicKey);
-            String encodedEncryptedKey = Base64.getEncoder().encodeToString(encryptedKey);
-            String initializationVector = Base64.getEncoder().encodeToString(iv);
-
-            EncryptionInfo encryptionInfo = new EncryptionInfo();
-            encryptionInfo.setEncryptedSymmetricKey(encodedEncryptedKey);
-            encryptionInfo.setInitializationVector(initializationVector);
-            encryptionInfo.setPublicKeyId(this.symmetricKeyEncryption.getPublicKeyId());
-
-            return new EncryptionData(key, iv, encodedEncryptedKey, encryptionInfo);
+            var info = encryptSessionKey(certificate, key, iv);
+            return new EncryptionData(key, iv, info.getEncryptedSymmetricKey(), info);
         } catch (NoSuchAlgorithmException e) {
             throw new SystemKSeFSDKException(e.getMessage(), e);
         }
     }
 
     @Override
+    public EncryptionInfo refreshEncryptionInfo(EncryptionData data) throws ApiException {
+        return encryptSessionKey(certificateFor(SYMMETRICKEYENCRYPTION, true), data.cipherKey(), data.cipherIv());
+    }
+
+    private EncryptionInfo encryptSessionKey(PublicKeyCertificate certificate, byte[] key, byte[] iv) {
+        var publicKey = parsePublicKeyFromCertificatePem(pem(certificate));
+        var encrypted = encryptWithRSAUsingPublicKey(key, publicKey);
+        return new EncryptionInfo(Base64.getEncoder().encodeToString(encrypted),
+                Base64.getEncoder().encodeToString(iv), publicKeyId(certificate, publicKey));
+    }
+
+    @Override
     public byte[] encryptUsingPublicKey(byte[] content) throws SystemKSeFSDKException {
-        validateServiceConfiguration();
+        var certificate = currentCertificate(KSEFTOKENENCRYPTION);
+        return encrypt(content, parsePublicKeyFromCertificatePem(pem(certificate)));
+    }
 
-        PublicKey publicKey = parsePublicKeyFromCertificatePem(this.ksefTokenPem);
-
-        return switch (EncryptionMethod.valueOf(publicKey.getAlgorithm())) {
+    private byte[] encrypt(byte[] content, PublicKey publicKey) {
+        return switch (publicKey.getAlgorithm()) {
             case RSA -> encryptWithRSAUsingPublicKey(content, publicKey);
-            case ECDSA -> encryptWithECDsaUsingPublicKey(content, publicKey);
+            case EC, "ECDSA" -> encryptWithECDsaUsingPublicKey(content, publicKey);
             default -> throw new SystemKSeFSDKException("Unsupported key algorithm: " + publicKey.getAlgorithm());
         };
     }
 
+    private static byte[] tokenPayload(String token, Instant timestamp) {
+        return (Objects.requireNonNull(token, "token") + "|" + timestamp.toEpochMilli()).getBytes(StandardCharsets.UTF_8);
+    }
+
     @Override
     public byte[] encryptKsefTokenUsingPublicKey(String ksefToken, Instant challengeTimestamp) throws SystemKSeFSDKException {
-        validateServiceConfiguration();
-        byte[] tokenWithTimestamp = (ksefToken + "|" + challengeTimestamp.toEpochMilli())
-                .getBytes(StandardCharsets.UTF_8);
+        return encryptUsingPublicKey(tokenPayload(ksefToken, challengeTimestamp));
+    }
 
-        PublicKey publicKey = parsePublicKeyFromCertificatePem(this.ksefTokenPem);
-        return switch (EncryptionMethod.valueOf(publicKey.getAlgorithm())) {
-            case RSA -> encryptWithRSAUsingPublicKey(tokenWithTimestamp, publicKey);
-            case ECDSA -> encryptWithECDsaUsingPublicKey(tokenWithTimestamp, publicKey);
-            default -> throw new SystemKSeFSDKException("Unsupported key algorithm: " + publicKey.getAlgorithm());
-        };
+    @Override
+    public EncryptedKsefToken encryptKsefTokenWithKeyId(String token, Instant timestamp, boolean forceRefresh) throws ApiException {
+        byte[] payload = tokenPayload(token, timestamp);
+        var certificate = certificateFor(KSEFTOKENENCRYPTION, forceRefresh);
+        PublicKey key = parsePublicKeyFromCertificatePem(pem(certificate));
+        return new EncryptedKsefToken(Base64.getEncoder().encodeToString(encrypt(payload, key)), publicKeyId(certificate, key));
+    }
+
+    private static String publicKeyId(PublicKeyCertificate certificate, PublicKey key) {
+        String id = certificate.getPublicKeyId();
+        if (id != null && !id.isBlank()) {
+            return id;
+        }
+        try {
+            // KSeF identifies the DER SubjectPublicKeyInfo.
+            return Base64.getEncoder().encodeToString(MessageDigest.getInstance(SHA_256).digest(key.getEncoded()));
+        } catch (NoSuchAlgorithmException e) {
+            throw new SystemKSeFSDKException(e.getMessage(), e);
+        }
     }
 
     @Override
@@ -384,28 +405,18 @@ public class DefaultCryptographyService implements CryptographyService {
 
     @Override
     public PrivateKey parseRsaPrivateKeyFromPem(byte[] privateKey) throws SystemKSeFSDKException {
-        validateServiceConfiguration();
-
-        try {
-            PKCS8EncodedKeySpec keySpec = new PKCS8EncodedKeySpec(privateKey);
-
-            KeyFactory keyFactory = KeyFactory.getInstance(RSA);
-
-            return keyFactory.generatePrivate(keySpec);
-        } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
-            throw new SystemKSeFSDKException(e.getMessage(), e);
-        }
+        return parsePrivateKey(privateKey, RSA);
     }
 
     @Override
     public PrivateKey parseEcdsaPrivateKeyFromPem(byte[] privateKey) throws SystemKSeFSDKException {
+        return parsePrivateKey(privateKey, EC);
+    }
+
+    private PrivateKey parsePrivateKey(byte[] privateKey, String algorithm) {
         validateServiceConfiguration();
         try {
-            PKCS8EncodedKeySpec keySpec = new PKCS8EncodedKeySpec(privateKey);
-
-            KeyFactory keyFactory = KeyFactory.getInstance(EC);
-
-            return keyFactory.generatePrivate(keySpec);
+            return KeyFactory.getInstance(algorithm).generatePrivate(new PKCS8EncodedKeySpec(privateKey));
         } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
             throw new SystemKSeFSDKException(e.getMessage(), e);
         }
@@ -461,80 +472,113 @@ public class DefaultCryptographyService implements CryptographyService {
     }
 
     @Override
-    public void initCryptographyService() {
+    public synchronized void initCryptographyService() {
         try {
-            List<PublicKeyCertificate> publicKeyCertificates = ksefClient.retrievePublicKeyCertificate();
-            OffsetDateTime now = OffsetDateTime.now();
-
-            this.symmetricKeyEncryption = publicKeyCertificates.stream()
-                    .filter(c -> c.getUsage().contains(PublicKeyCertificateUsage.SYMMETRICKEYENCRYPTION))
-                    .filter(c -> (c.getValidFrom().isBefore(now) || c.getValidFrom().isEqual(now)) && now.isBefore(c.getValidTo()))
-                    .max(Comparator.comparing(PublicKeyCertificate::getValidFrom))
-                    .orElse(null);
-            this.symmetricKeyEncryptionPem = Optional.ofNullable(this.symmetricKeyEncryption)
-                    .map(PublicKeyCertificate::getCertificate)
-                    .map(c -> BEGIN_CERTIFICATE + END_LINE + c + END_LINE + END_CERTIFICATE)
-                    .orElse(null);
-
-            this.ksefToken = publicKeyCertificates.stream()
-                    .filter(c -> c.getUsage().contains(PublicKeyCertificateUsage.KSEFTOKENENCRYPTION))
-                    .filter(c -> (c.getValidFrom().isBefore(now) || c.getValidFrom().isEqual(now)) && now.isBefore(c.getValidTo()))
-                    .max(Comparator.comparing(PublicKeyCertificate::getValidFrom))
-                    .orElse(null);
-            this.ksefTokenPem = Optional.ofNullable(this.ksefToken)
-                    .map(PublicKeyCertificate::getCertificate)
-                    .map(c -> BEGIN_CERTIFICATE + END_LINE + c + END_LINE + END_CERTIFICATE)
-                    .orElse(null);
-
-            ksefIntegrationMode = KsefIntegrationMode.ONLINE;
-            offlineModeCause = null;
+            refreshCertificates();
         } catch (ApiException | SystemKSeFSDKException e) {
-            ksefIntegrationMode = KsefIntegrationMode.OFFLINE;
             offlineModeCause = e;
-            log.error("Error with connection to KseF Api: {}", e.getMessage() + ". Library works in offline mode");
+            ksefIntegrationMode = KsefIntegrationMode.OFFLINE;
+            log.error("Error with connection to KseF Api: {}. Library works in offline mode", e.getMessage());
         }
     }
 
-    // Certyfikat używany do szyfrowania klucza symetrycznego w formacie PEM.
-    @Override
-    public String getSymmetricKeyEncryptionPem() {
-        return symmetricKeyEncryptionPem;
+    private void refreshCertificates() throws ApiException {
+        var certificates = ksefClient.retrievePublicKeyCertificate();
+        if (certificates == null) {
+            throw new SystemKSeFSDKException("Missing public key certificate response");
+        }
+        var now = OffsetDateTime.now();
+        symmetricKeyEncryption = selectCertificate(certificates, SYMMETRICKEYENCRYPTION, now);
+        ksefToken = selectCertificate(certificates, KSEFTOKENENCRYPTION, now);
+        offlineModeCause = null;
+        ksefIntegrationMode = KsefIntegrationMode.ONLINE;
     }
 
-    // Certyfikat używany do szyfrowania tokenu KSeF w formacie PEM.
-    @Override
-    public String getKsefTokenPem() {
-        return ksefTokenPem;
+    private static PublicKeyCertificate selectCertificate(List<PublicKeyCertificate> certificates,
+                                                           PublicKeyCertificateUsage usage, OffsetDateTime now) {
+        return certificates.stream()
+                .filter(c -> c != null && c.getUsage() != null && c.getUsage().contains(usage))
+                .filter(c -> c.getCertificate() != null && !c.getCertificate().isBlank())
+                .filter(c -> c.getValidFrom() != null && !now.isBefore(c.getValidFrom()))
+                .filter(c -> c.getValidTo() != null && now.isBefore(c.getValidTo()))
+                .max(Comparator.comparing(PublicKeyCertificate::getValidFrom))
+                .map(DefaultCryptographyService::copyCertificate)
+                .orElse(null);
     }
 
-    // Certyfikat używany do szyfrowania klucza symetrycznego w formie PublicKeyCertificate.
-    @Override
-    public PublicKeyCertificate getSymmetricKeyEncryption() {
-        return symmetricKeyEncryption;
+    // Keep mutable DTOs returned by the client or public accessors separate from the cached key.
+    private static PublicKeyCertificate copyCertificate(PublicKeyCertificate certificate) {
+        if (certificate == null) {
+            return null;
+        }
+        var copy = new PublicKeyCertificate();
+        copy.setCertificate(certificate.getCertificate());
+        copy.setCertificateId(certificate.getCertificateId());
+        copy.setPublicKeyId(certificate.getPublicKeyId());
+        copy.setValidFrom(certificate.getValidFrom());
+        copy.setValidTo(certificate.getValidTo());
+        copy.setUsage(new ArrayList<>(certificate.getUsage()));
+        return copy;
     }
 
-    // Certyfikat używany do szyfrowania tokenu KSeF w formie PublicKeyCertificate.
-    @Override
-    public PublicKeyCertificate getKsefToken() {
-        return ksefToken;
+    private synchronized PublicKeyCertificate certificateFor(PublicKeyCertificateUsage usage,
+                                                             boolean forceRefresh) throws ApiException {
+        var certificate = usage == KSEFTOKENENCRYPTION ? ksefToken : symmetricKeyEncryption;
+        if (forceRefresh || ksefIntegrationMode == KsefIntegrationMode.OFFLINE || certificate == null
+                || !certificate.getValidTo().isAfter(OffsetDateTime.now().plus(REFRESH_MARGIN))) {
+            refreshCertificates();
+            certificate = usage == KSEFTOKENENCRYPTION ? ksefToken : symmetricKeyEncryption;
+        }
+        if (certificate == null) {
+            throw new SystemKSeFSDKException("No valid KSeF certificate for " + usage);
+        }
+        return certificate;
     }
 
-    // Certyfikat używany do szyfrowania symetrycznego klucza AES.
+    private PublicKeyCertificate currentCertificate(PublicKeyCertificateUsage usage) {
+        validateServiceConfiguration();
+        try {
+            return certificateFor(usage, false);
+        } catch (ApiException e) {
+            throw new SystemKSeFSDKException("Failed to refresh KSeF certificates", e);
+        }
+    }
+
+    private static String pem(PublicKeyCertificate certificate) {
+        return certificate == null ? null
+                : BEGIN_CERTIFICATE + END_LINE + certificate.getCertificate() + END_LINE + END_CERTIFICATE;
+    }
+
+    @Override
+    public synchronized String getSymmetricKeyEncryptionPem() {
+        return pem(symmetricKeyEncryption);
+    }
+
+    @Override
+    public synchronized String getKsefTokenPem() {
+        return pem(ksefToken);
+    }
+
+    @Override
+    public synchronized PublicKeyCertificate getSymmetricKeyEncryption() {
+        return copyCertificate(symmetricKeyEncryption);
+    }
+
+    @Override
+    public synchronized PublicKeyCertificate getKsefToken() {
+        return copyCertificate(ksefToken);
+    }
+
     @Override
     public X509Certificate getSymmetricKeyCertificate() throws CertificateException {
-        if (symmetricKeyEncryption == null || symmetricKeyEncryption.getCertificate() == null) {
-            return null;
-        }
-        return parseCertificate(symmetricKeyEncryption.getCertificate());
+        String certificate = getSymmetricKeyEncryptionPem();
+        return certificate == null ? null : parseCertificate(certificate);
     }
 
-    // Certyfikat używany do szyfrowania tokena KSeF.
     @Override
     public X509Certificate getKsefTokenCertificate() throws CertificateException {
-        if (ksefToken == null || ksefToken.getCertificate() == null) {
-            return null;
-        }
-        return parseCertificate(ksefToken.getCertificate());
+        String certificate = getKsefTokenPem();
+        return certificate == null ? null : parseCertificate(certificate);
     }
 
     @Override
@@ -609,72 +653,27 @@ public class DefaultCryptographyService implements CryptographyService {
     @Override
     @Deprecated
     public byte[] encryptWithRSAUsingPublicKey(byte[] content) throws SystemKSeFSDKException {
-        validateServiceConfiguration();
-        PublicKey publicKey = parsePublicKeyFromCertificatePem(this.ksefTokenPem);
-
-        return encryptWithRSAUsingPublicKey(content, publicKey);
+        var certificate = currentCertificate(KSEFTOKENENCRYPTION);
+        return encryptWithRSAUsingPublicKey(content, parsePublicKeyFromCertificatePem(pem(certificate)));
     }
 
     @Override
     @Deprecated
     public byte[] encryptWithECDsaUsingPublicKey(byte[] content) throws SystemKSeFSDKException {
-        validateServiceConfiguration();
-
-        try {
-            ECPublicKey publicKey = (ECPublicKey) parsePublicKeyFromCertificatePem(this.ksefTokenPem);
-
-            KeyPairGenerator kpg = KeyPairGenerator.getInstance(EC);
-            kpg.initialize(new ECGenParameterSpec(SECP_256_R_1));
-            KeyPair ephemeralKeyPair = kpg.generateKeyPair();
-
-            KeyAgreement keyAgreement = KeyAgreement.getInstance(ECDH);
-            keyAgreement.init(ephemeralKeyPair.getPrivate());
-            keyAgreement.doPhase(publicKey, true);
-            byte[] sharedSecret = keyAgreement.generateSecret();
-
-            SecretKey aesKey = new SecretKeySpec(sharedSecret, 0, 32, AES);
-
-            byte[] nonce = new byte[GCM_NONCE_LENGTH];
-            SecureRandom random = new SecureRandom();
-            random.nextBytes(nonce);
-
-            Cipher cipher = Cipher.getInstance(AES_GCM_NO_PADDING);
-            GCMParameterSpec gcmSpec = new GCMParameterSpec(GCM_TAG_LENGTH, nonce);
-            cipher.init(Cipher.ENCRYPT_MODE, aesKey, gcmSpec);
-            byte[] ciphertextWithTag = cipher.doFinal(content);
-
-            byte[] ephemeralPubEncoded = ephemeralKeyPair.getPublic().getEncoded();
-
-            ByteBuffer buffer = ByteBuffer.allocate(ephemeralPubEncoded.length + nonce.length + ciphertextWithTag.length);
-            buffer.put(ephemeralPubEncoded);
-            buffer.put(nonce);
-            buffer.put(ciphertextWithTag);
-
-            return buffer.array();
-        } catch (InvalidAlgorithmParameterException | NoSuchAlgorithmException | InvalidKeyException |
-                 NoSuchPaddingException | IllegalBlockSizeException | BadPaddingException e) {
-            throw new SystemKSeFSDKException(e.getMessage(), e);
-        }
+        var certificate = currentCertificate(KSEFTOKENENCRYPTION);
+        return encryptWithECDsaUsingPublicKey(content, parsePublicKeyFromCertificatePem(pem(certificate)));
     }
 
     @Override
     @Deprecated
     public byte[] encryptKsefTokenWithRSAUsingPublicKey(String ksefToken, Instant challengeTimestamp) throws SystemKSeFSDKException {
-        validateServiceConfiguration();
-        byte[] tokenWithTimestamp = (ksefToken + "|" + challengeTimestamp.toEpochMilli())
-                .getBytes(StandardCharsets.UTF_8);
-
-        return encryptWithRSAUsingPublicKey(tokenWithTimestamp);
+        return encryptWithRSAUsingPublicKey(tokenPayload(ksefToken, challengeTimestamp));
     }
 
     @Override
     @Deprecated
     public byte[] encryptKsefTokenWithECDsaUsingPublicKey(String ksefToken, Instant challengeTimestamp) {
-        validateServiceConfiguration();
-        byte[] tokenWithTimestamp = (ksefToken + "|" + challengeTimestamp.toEpochMilli())
-                .getBytes(StandardCharsets.UTF_8);
-
-        return encryptWithECDsaUsingPublicKey(tokenWithTimestamp);
+        return encryptWithECDsaUsingPublicKey(tokenPayload(ksefToken, challengeTimestamp));
     }
 
     private static CertificateBuilders.X500NameHolder getX500Name(CertificateEnrollmentsInfoResponse certificateInfo) {

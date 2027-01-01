@@ -12,6 +12,7 @@ import org.junit.runners.Parameterized;
 import org.junit.Test;
 import pl.akmf.ksef.sdk.api.builders.certificate.CertificateMetadataListRequestBuilder;
 import pl.akmf.ksef.sdk.api.services.DefaultCryptographyService;
+import pl.akmf.ksef.sdk.client.Headers;
 import pl.akmf.ksef.sdk.client.interfaces.KSeFClient;
 import pl.akmf.ksef.sdk.client.interfaces.ResponseHeaderListener;
 import pl.akmf.ksef.sdk.client.interfaces.SystemWarningListener;
@@ -32,6 +33,8 @@ import pl.akmf.ksef.sdk.client.model.exceptions.GoneApiException;
 import pl.akmf.ksef.sdk.client.model.exceptions.TooManyRequestsApiException;
 import pl.akmf.ksef.sdk.client.model.lighthouse.KsefMessagesResponse;
 import pl.akmf.ksef.sdk.client.model.lighthouse.KsefStatusResponse;
+import pl.akmf.ksef.sdk.client.model.permission.euentity.EuEntityPermissionType;
+import pl.akmf.ksef.sdk.client.model.permission.search.EuEntityPermissionsQueryPermissionType;
 import pl.akmf.ksef.sdk.client.model.testdata.TestDataUpdateCertificateRequest;
 import pl.akmf.ksef.sdk.system.SystemKSeFSDKException;
 import pl.akmf.ksef.sdk.system.headerobservation.ResponseHeaderObservationOptions;
@@ -55,6 +58,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
+import java.util.stream.Stream;
 
 import static org.junit.Assert.*;
 
@@ -68,16 +72,82 @@ public class JsonSerializerClientTest {
     private final JsonSerializer serializer;
 
     public JsonSerializerClientTest(String name, JsonSerializer serializer) {
+        assertEquals(name, serializer.name());
         this.serializer = serializer;
     }
 
-    private static final KsefApiProperties PROPERTIES = new KsefApiProperties() {
+    static final KsefApiProperties PROPERTIES = new KsefApiProperties() {
         public String getBaseUri() { return "https://example.invalid/v2"; }
         public String getSuffixUri() { return ""; }
         public String getQrUri() { return ""; }
         public Duration getRequestTimeout() { return Duration.ofSeconds(5); }
         public Map<String, String> getDefaultHeaders() { return Map.of(); }
     };
+
+    @Test
+    public void pagesActiveSessionsRev2AndOmitsAbsentPageSizeOnBothEndpoints() throws Exception {
+        var http = new StubHttpClient(200, """
+                {"continuationToken":"next","items":[{"referenceNumber":"ref","isCurrent":true,
+                "startDate":"2027-01-01T10:00:00Z","status":{"code":200,"description":"ok"},
+                "authenticationMethodInfo":{"code":"new","displayName":"Example",
+                "category":{"code":"FutureValue","rawCode":"NewCategory","displayName":"New"}}}]}
+                """);
+        KSeFClient client = new DefaultKsefClient(http, PROPERTIES, serializer);
+        var page = client.getActiveSessionsRev2(null, null, "access");
+        assertAuthenticatedRequest(http.lastRequest, "GET", "/v2/auth/sessions/rev2");
+        assertNull(http.lastRequest.uri().getRawQuery());
+        assertTrue(http.lastRequest.headers().firstValue(Headers.CONTINUATION_TOKEN).isEmpty());
+        var item = page.getItems().getFirst();
+        assertEquals("ref", item.getReferenceNumber());
+        assertEquals(Boolean.TRUE, item.getIsCurrent());
+        assertEquals(200, item.getStatus().getCode().intValue());
+        assertEquals("NewCategory", item.getAuthenticationMethodInfo().getCategory().getRawCode());
+        http.body = "{\"items\":[]}";
+        assertTrue(client.getActiveSessionsRev2(20, page.getContinuationToken(), "access").getItems().isEmpty());
+        assertEquals("pageSize=20", http.lastRequest.uri().getRawQuery());
+        assertEquals("next", http.lastRequest.headers().firstValue(Headers.CONTINUATION_TOKEN).orElseThrow());
+
+        client.getActiveSessions(null, null, "access");
+        assertAuthenticatedRequest(http.lastRequest, "GET", "/v2/auth/sessions");
+        assertNull(http.lastRequest.uri().getRawQuery());
+    }
+
+    @Test
+    public void readsOptionalContextTokenLimitAndEuEntityPermissions() throws Exception {
+        var http = new StubHttpClient(200, "{\"tokens\":{\"maxTokens\":42}}");
+        var client = new DefaultKsefClient(http, PROPERTIES, serializer);
+        assertEquals(42, client.getContextSessionLimit("access").getTokens().getMaxTokens());
+        assertAuthenticatedRequest(http.lastRequest, "GET", "/v2/limits/context");
+        http.body = "{}";
+        assertNull(client.getContextSessionLimit("access").getTokens());
+        String permission = "\"CollectiveIdentifierManage\"";
+        assertEquals(permission, serializer.toJson(EuEntityPermissionType.COLLECTIVE_IDENTIFIER_MANAGE));
+        assertEquals(EuEntityPermissionsQueryPermissionType.COLLECTIVE_IDENTIFIER_MANAGE,
+                serializer.fromJson(permission, EuEntityPermissionsQueryPermissionType.class));
+    }
+
+    @Test
+    public void observesSunsetAndDeprecationWithConfiguredLimit() throws Exception {
+        var http = new StubHttpClient(200, "{}");
+        var options = new ResponseHeaderObservationOptions(true, Set.of(Headers.DEPRECATION, Headers.SUNSET));
+        options.setMaxCapturedEntries(1);
+        var client = new DefaultKsefClient(http, PROPERTIES, new ResponseHeaderObservationProperties() {
+            public ResponseHeaderObservationOptions getResponseHeaderObservationOptions() {
+                return options;
+            }
+        }, serializer);
+        http.additionalHeaders = Map.of("Deprecation", List.of("@123"));
+        client.getTokenLimits("access");
+        http.additionalHeaders = Map.of("Sunset", List.of("Tue, 15 Jun 2027 00:00:00 GMT"));
+        client.getTokenLimits("access");
+        var buffer = client.getResponseHeaderCaptureHandler();
+        assertEquals(1, buffer.size());
+        assertEquals(1, buffer.getEvictedCount());
+        assertEquals(Map.of("sunset", List.of("Tue, 15 Jun 2027 00:00:00 GMT")),
+                buffer.getAndClear().values().iterator().next());
+        assertEquals(0, buffer.size());
+        assertEquals(1, buffer.getEvictedCount());
+    }
 
     @Test
     public void readsTokenLimitsInCurrentContext() throws Exception {
@@ -437,7 +507,7 @@ public class JsonSerializerClientTest {
         ThreadLocal<String> observedPath = new ThreadLocal<>();
         client.addSystemWarningListener((method, path, values) -> observedPath.set(path));
         try (var executor = Executors.newFixedThreadPool(2)) {
-            var calls = List.of("first", "second").stream().map(invoice -> executor.submit(() -> {
+            var calls = Stream.of("first", "second").map(invoice -> executor.submit(() -> {
                 client.getInvoice(invoice, "access");
                 return observedPath.get();
             })).toList();
@@ -517,29 +587,31 @@ public class JsonSerializerClientTest {
                 400, BadRequestApiException.class, 401, UnauthorizedApiException.class,
                 403, ForbiddenApiException.class, 410, GoneApiException.class, 429, TooManyRequestsApiException.class);
         cases.forEach((status, expectedType) -> {
-            StubHttpClient http = new StubHttpClient(status,
-                    "{\"title\":\"API error\",\"status\":" + status + ",\"detail\":\"details\"}");
-            http.contentType = "application/problem+json";
-            var error = assertThrows(expectedType,
-                    () -> new DefaultKsefClient(http, PROPERTIES, serializer).retrievePublicKeyCertificate());
-            assertEquals((int) status, error.getCode());
+            try (var http = new StubHttpClient(status,
+                    "{\"title\":\"API error\",\"status\":" + status + ",\"detail\":\"details\"}")) {
+                http.contentType = "application/problem+json";
+                var error = assertThrows(expectedType,
+                        () -> new DefaultKsefClient(http, PROPERTIES, serializer).retrievePublicKeyCertificate());
+                assertEquals((int) status, error.getCode());
+            }
         });
     }
 
     @Test
     public void fallsBackToLegacyErrorsAndHonorsRetryAfter() {
         for (int status : new int[]{400, 401, 403, 410, 429}) {
-            StubHttpClient http = new StubHttpClient(status, status == 429
+            try (var http = new StubHttpClient(status, status == 429
                     ? "{\"status\":{\"code\":429,\"description\":\"Slow down\"}}"
-                    : "{\"exception\":{\"serviceCode\":\"legacy\"}}");
-            var error = assertThrows(KsefApiException.class,
-                    () -> new DefaultKsefClient(http, PROPERTIES, serializer).retrievePublicKeyCertificate());
-            assertEquals(status, error.getCode());
-            if (status == 429) {
-                assertEquals(Integer.valueOf(7), error.getExceptionResponse().getStatus().getRetryAfterSeconds());
-                assertEquals(Duration.ofSeconds(7), error.getExceptionResponse().getStatus().getRecommendedDelay());
-            } else {
-                assertEquals("legacy", error.getExceptionResponse().getException().getServiceCode());
+                    : "{\"exception\":{\"serviceCode\":\"legacy\"}}")) {
+                var error = assertThrows(KsefApiException.class,
+                        () -> new DefaultKsefClient(http, PROPERTIES, serializer).retrievePublicKeyCertificate());
+                assertEquals(status, error.getCode());
+                if (status == 429) {
+                    assertEquals(Integer.valueOf(7), error.getExceptionResponse().getStatus().getRetryAfterSeconds());
+                    assertEquals(Duration.ofSeconds(7), error.getExceptionResponse().getStatus().getRecommendedDelay());
+                } else {
+                    assertEquals("legacy", error.getExceptionResponse().getException().getServiceCode());
+                }
             }
         }
     }
@@ -581,9 +653,9 @@ public class JsonSerializerClientTest {
         assertTrue(error.getCause() instanceof JsonSerializationException);
     }
 
-    private static byte[] requestBody(HttpRequest request) {
+    static byte[] requestBody(HttpRequest request) {
         var subscriber = HttpResponse.BodySubscribers.ofByteArray();
-        request.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<ByteBuffer>() {
+        request.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<>() {
             public void onSubscribe(Flow.Subscription subscription) { subscriber.onSubscribe(subscription); }
             public void onNext(ByteBuffer buffer) { subscriber.onNext(List.of(buffer)); }
             public void onError(Throwable error) { subscriber.onError(error); }
@@ -618,15 +690,15 @@ public class JsonSerializerClientTest {
         public String name() { return "stub"; }
     }
 
-    private static final class StubHttpClient extends HttpClient {
-        private int status;
-        private String body;
-        private String contentType = "application/json";
+    static class StubHttpClient extends HttpClient {
+        int status;
+        String body;
+        String contentType = "application/json";
         private List<String> systemWarnings = List.of("warning");
         private Map<String, List<String>> additionalHeaders = Map.of();
         private HttpRequest lastRequest;
 
-        private StubHttpClient(int status, String body) {
+        StubHttpClient(int status, String body) {
             this.status = status;
             this.body = body;
         }

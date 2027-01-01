@@ -103,9 +103,9 @@ Both dates retain the text sent by KSeF.
 ```java
 var invoice = client.getInvoiceWithHeaders(ksefNumber, accessToken);
 byte[] xml = invoice.getXml();
-Optional<String> acquisitionDate = invoice.getAcquisitionDate();
-Optional<String> permanentStorageDate = invoice.getPermanentStorageDate();
-Optional<String> sha256Base64 = invoice.getSha256Base64();
+var acquisitionDate = invoice.getAcquisitionDate();
+var permanentStorageDate = invoice.getPermanentStorageDate();
+var sha256Base64 = invoice.getSha256Base64();
 ```
 
 Use `invoice.getHeaders()` for other response headers, such as `X-System-Warning`.
@@ -158,11 +158,181 @@ var entries = capture.getAndClear();
 ```
 
 Each call takes the current entries in one operation. Warnings that arrive while
-the application processes them are available on the next call. The buffer has no
-size limit. Use `getCaptured()` to inspect it and `clear()` to discard its contents.
-Calling those two methods in sequence can discard entries captured between the calls.
+the application processes them are available on the next call. Use `getCaptured()`
+to inspect the buffer and `clear()` to discard its contents. Calling those two
+methods in sequence can discard entries captured between the calls.
 
-## KSeF token management on TEST (rev2)
+The buffer keeps the newest **10,000 responses** with matching headers by default.
+Set `ResponseHeaderObservationOptions.maxCapturedEntries` before constructing
+the client to choose a different limit. Zero restores unlimited buffering.
+Negative values are invalid. You can also construct a standalone
+`ResponseHeaderCaptureHandler(maxEntries)`.
+
+```java
+var options = new ResponseHeaderObservationOptions(true,
+        Set.of(Headers.X_SYSTEM_WARNING, Headers.DEPRECATION, Headers.SUNSET));
+options.setMaxCapturedEntries(500);
+var observation = new ResponseHeaderObservationProperties() {
+    @Override
+    public ResponseHeaderObservationOptions getResponseHeaderObservationOptions() {
+        return options;
+    }
+};
+var client = new DefaultKsefClient(httpClient, properties, observation, serializer);
+var buffer = client.getResponseHeaderCaptureHandler();
+```
+
+`buffer.size()` reports the number of retained responses. Monitor
+`buffer.getEvictedCount()` to detect dropped entries. The counter is cumulative
+and survives `clear()` and `getAndClear()`. Header listeners remain independent
+of this buffer.
+
+## KSeF token authentication and MF key rotation
+
+Reuse a `DefaultCryptographyService` for the same KSeF client and environment.
+To handle a key change during authentication, pass the original KSeF token to
+the new `authenticateByKSeFToken` overload. The client sends only the encrypted
+token and its matching `publicKeyId` along with the challenge and context.
+
+```java
+import pl.akmf.ksef.sdk.api.services.DefaultCryptographyService;
+import pl.akmf.ksef.sdk.client.interfaces.KSeFClient;
+import pl.akmf.ksef.sdk.client.model.ApiException;
+import pl.akmf.ksef.sdk.client.model.auth.AuthOperationStatusResponse;
+import pl.akmf.ksef.sdk.client.model.auth.ContextIdentifier;
+
+class TokenLogin {
+    private final KSeFClient client;
+    private final DefaultCryptographyService crypto;
+
+    TokenLogin(KSeFClient client) {
+        this.client = client;
+        this.crypto = new DefaultCryptographyService(client);
+    }
+
+    AuthOperationStatusResponse login(String nip, String ksefToken)
+            throws ApiException, InterruptedException {
+        var context = new ContextIdentifier(ContextIdentifier.IdentifierType.NIP, nip);
+        var init = client.authenticateByKSeFToken(crypto, client.getAuthChallenge(), context, ksefToken);
+        var authenticationToken = init.getAuthenticationToken().getToken();
+
+        for (int attempt = 0; attempt < 30; attempt++) {
+            var status = client.getAuthStatus(init.getReferenceNumber(), authenticationToken).getStatus();
+            if (status.getCode() == 200) {
+                return client.redeemToken(authenticationToken);
+            }
+            if (status.getCode() != 100) {
+                throw new IllegalStateException("Authentication failed with status " + status.getCode());
+            }
+            Thread.sleep(1000);
+        }
+        throw new IllegalStateException("Authentication timed out");
+    }
+}
+```
+
+Pass an optional `AuthKsefTokenRequest.IpAddressPolicy` as the fifth argument.
+On KSeF error `21470` (HTTP 400), the client reloads the certificates, encrypts
+the token again for the same challenge and timestamp, and retries once with the
+same context and IP policy. Other errors, including a failed refresh or second
+attempt, propagate to the caller.
+
+The service checks certificate validity before encryption and refreshes missing
+keys or keys expiring within two minutes. If the token certificate has no
+`publicKeyId`, it uses the Base64-encoded SHA-256 digest of the DER
+`SubjectPublicKeyInfo`. For manual requests,
+`crypto.encryptKsefTokenWithKeyId(token, timestamp)` returns both Base64 strings. The original
+`authenticateByKSeFToken(AuthKsefTokenRequest)` sends a pre-encrypted request once.
+
+For both token and XAdES authentication, `getAuthStatus` now calls
+`GET /auth/rev2/{referenceNumber}` and returns the existing `AuthStatus`.
+Use `getAuthenticationMethodInfo()` for method details. The deprecated
+`authenticationMethod` can be null when the method has no known legacy mapping.
+`getAuthStatusRev2` exposes the full category, including `rawCode` for future values.
+
+## Session and export key rotation
+
+Use the overloads accepting `CryptographyService` and `EncryptionData` to handle
+[MF key rotation](https://github.com/CIRFMF/ksef-api/blob/main/bezpieczenstwo/klucze-publiczne-do-szyfrowania.md).
+Create fresh encryption data for each independent session or export. Keep the
+corresponding AES key and IV for invoice encryption or export decryption.
+
+```java
+var onlineData = crypto.getEncryptionData();
+var online = client.openOnlineSession(crypto, onlineData, formCode, accessToken);
+
+var batchData = crypto.getEncryptionData();
+// Prepare batchFile using batchData.cipherKey() and batchData.cipherIv().
+var batch = client.openBatchSession(crypto, batchData, formCode, batchFile, false, accessToken);
+
+var exportData = crypto.getEncryptionData();
+var export = client.initAsyncQueryInvoice(crypto, exportData, filters, false, accessToken);
+```
+
+Both session methods accept an optional final `X-KSeF-Feature` argument. Only
+HTTP 400 with KSeF code `21470` triggers a retry. The SDK refreshes the MF
+certificates, encrypts the **same AES key** with the replacement public key
+and retries initialization once. The IV, encrypted files, form, filters and
+flags stay unchanged. A second rejection or refresh failure reaches the caller.
+The original overloads accepting a complete request still send it once.
+Custom implementations of `CryptographyService` can support rotation by
+implementing `refreshEncryptionInfo` and `encryptKsefTokenWithKeyId` with the
+`forceRefresh` argument.
+
+With `BatchHelper`, pass the original result of `prepareBatch` to `sendBatch`
+on the same helper. Editing the invoice hash list does not affect key lookup.
+The helper keeps the key in memory until the session opens or
+`removeEncryptedParts` runs. The public `BatchResult` record contains no
+plaintext AES key. Reconstructed results and results sent through another helper
+use the original single-attempt path. The helper retries only the opening request.
+It uploads each ZIP part once. Call `removeEncryptedParts` in a `finally` block.
+
+## Recognizing wrapped KSeF errors
+
+Pass the exception directly to `KsefErrors`, including wrappers such as
+`CompletionException`, `ExecutionException` or `SystemKSeFSDKException`.
+The original overloads accepting `ApiException` remain available.
+
+```java
+import pl.akmf.ksef.sdk.client.model.KsefErrors;
+
+// In a completion handler where error is a Throwable
+boolean invalidChallenge = KsefErrors.hasCode(error, 21111);
+boolean rejectedKey = KsefErrors.isPublicKeyRejected(error);
+```
+
+Both helpers inspect the exception itself and follow `getCause()` until they
+find a match, reach the end or encounter a cycle. They check each
+`ApiException` for structured business codes in legacy exception details or
+the Problem Details `errors` array. `isPublicKeyRejected` requires HTTP 400
+and code `21470` on the same exception. Both return `false` for null and
+ignore message text and suppressed exceptions.
+
+## Active sessions and API migration
+
+```java
+var page = client.getActiveSessionsRev2(20, null, accessToken);
+for (var session : page.getItems()) {
+    var method = session.getAuthenticationMethodInfo();
+    var category = method.getCategory().getRawCode();
+}
+var cursor = page.getContinuationToken();
+```
+
+Pass a non-empty cursor as the second argument to fetch the next page. A null
+page size uses the API default. The original `getActiveSessions` still calls
+`GET /auth/sessions`. MF supports that endpoint through **15 June 2027**.
+The legacy token methods `generateKsefToken`, `queryKsefTokens` and
+`getKsefToken` are deprecated ahead of **30 September 2027**. See the
+[MF API changelog](https://github.com/CIRFMF/ksef-api/blob/main/api-changelog.md).
+
+Use `client.getContextSessionLimit(accessToken).getTokens()` to read the optional
+context token limits. When present, `getMaxTokens()` returns the maximum.
+`client.getTokenLimits(accessToken)` also reports how many tokens remain.
+EU entity permission grants and queries support `CollectiveIdentifierManage`
+through the `COLLECTIVE_IDENTIFIER_MANAGE` constant in both enums.
+
+## KSeF token management (rev2)
 
 Use `generateKsefTokenRev2` to set a token’s validity period. Omitting both dates
 lets KSeF start the period at generation and set its length to 90 days. KSeF

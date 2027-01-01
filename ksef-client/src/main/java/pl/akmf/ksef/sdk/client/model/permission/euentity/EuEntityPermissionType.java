@@ -6,7 +6,8 @@ import lombok.Getter;
 public enum EuEntityPermissionType {
   
   INVOICE_WRITE("InvoiceWrite"),
-  INVOICE_READ("InvoiceRead");
+  INVOICE_READ("InvoiceRead"),
+  COLLECTIVE_IDENTIFIER_MANAGE("CollectiveIdentifierManage");
 
   @Getter(onMethod_ = @JsonValue)
   private final String value;

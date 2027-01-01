@@ -11,6 +11,7 @@ public enum Url {
     JWT_TOKEN_REFRESH("auth/token/refresh", "apiV2AuthTokenRefreshPost"),
     AUTH_TOKEN_SIGNATURE("auth/xades-signature", "apiV2AuthTokenSignaturePost"),
     AUTH_TOKEN_STATUS("auth/{referenceNumber}", "apiV2AuthTokenTokenReferenceNumberGet"),
+    AUTH_TOKEN_STATUS_REV2("auth/rev2/{referenceNumber}", "apiV2AuthRev2ReferenceNumberGet"),
     AUTH_KSEF_TOKEN("auth/ksef-token", "apiV2AuthTokenTokenReferenceNumberGet"),
     AUTH_TOKEN_REEDEM("auth/token/redeem", "apiV2AuthTokenTokenRedeemPost"),
 
@@ -69,6 +70,7 @@ public enum Url {
 
     SESSION_REVOKE_CURRENT_SESSION("auth/sessions/current", "apiV2AuthSessionsCurrentDelete"),
     SESSION_ACTIVE_SESSIONS("auth/sessions", "apiV2AuthSessionsGet"),
+    SESSION_ACTIVE_SESSIONS_REV2("auth/sessions/rev2", "apiV2SessionActiveSessionsRev2Get"),
     SESSION_REVOKE_SESSION("auth/sessions/{referenceNumber}", "apiV2AuthSessionsReferenceNumberDelete"),
 
     LIMIT_CONTEXT("limits/context", "apiV2LimitsGet"),

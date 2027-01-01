@@ -10,7 +10,6 @@ import lombok.val;
 import org.junit.*;
 import pl.akmf.ksef.sdk.api.DefaultKsefClient;
 import pl.akmf.ksef.sdk.api.KsefApiProperties;
-import pl.akmf.ksef.sdk.api.builders.auth.AuthKsefTokenRequestBuilder;
 import pl.akmf.ksef.sdk.api.services.DefaultCryptographyService;
 import pl.akmf.ksef.sdk.client.interfaces.CryptographyService;
 import pl.akmf.ksef.sdk.client.interfaces.KSeFClient;
@@ -22,7 +21,6 @@ import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.Base64;
 import java.util.Map;
 import java.util.concurrent.ForkJoinPool;
 
@@ -120,16 +118,8 @@ public class BatchSendingLiveIT {
 
         var challenge = ksefClient.getAuthChallenge();
 
-        var token = cryptographyService.encryptKsefTokenWithRSAUsingPublicKey(
-                t,
-                challenge.getTimestamp());
-
-        var a = ksefClient.authenticateByKSeFToken(
-                new AuthKsefTokenRequestBuilder()
-                        .withChallenge(challenge.getChallenge())
-                        .withContextIdentifier(new ContextIdentifier(ContextIdentifier.IdentifierType.NIP, n))
-                        .withEncryptedToken(Base64.getEncoder().encodeToString(token))
-                        .build());
+        var a = ksefClient.authenticateByKSeFToken(cryptographyService, challenge,
+                new ContextIdentifier(ContextIdentifier.IdentifierType.NIP, n), t);
 
         AuthStatus authStatus;
 
