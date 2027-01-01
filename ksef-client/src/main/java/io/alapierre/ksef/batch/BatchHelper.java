@@ -7,8 +7,8 @@ import io.alapierre.ksef.batch.model.InvoiceHash;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import lombok.val;
-import org.apache.commons.io.input.BoundedInputStream;
 import pl.akmf.ksef.sdk.api.builders.batch.OpenBatchSessionRequestBuilder;
+import pl.akmf.ksef.sdk.api.services.SessionKeyRotation;
 import pl.akmf.ksef.sdk.client.interfaces.CryptographyService;
 import pl.akmf.ksef.sdk.client.interfaces.KSeFClient;
 import pl.akmf.ksef.sdk.client.model.ApiException;
@@ -19,11 +19,8 @@ import pl.akmf.ksef.sdk.client.model.session.batch.*;
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.DigestOutputStream;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -38,6 +35,8 @@ public class BatchHelper {
 
     private final CryptographyService cryptographyService;
     private final KSeFClient client;
+
+    private final PendingBatchKeys pendingKeys = new PendingBatchKeys();
 
     /**
      * Przygotowuje paczkę wsadową: tworzy archiwum ZIP z faktur, dzieli je na części i szyfruje.
@@ -60,10 +59,10 @@ public class BatchHelper {
 
         List<BatchPartInfo> encryptedParts = new ArrayList<>();
         byte[] aesKey;
-        final String encryptedCipherKey;
+        final EncryptionData encryptionData;
         byte[] iv;
         String zipHash;
-        long zipSize = 0;
+        long zipSize;
 
         try {
             // Sprawdź ograniczenia przed pobraniem kluczy, szyfrowaniem i zapisem części.
@@ -72,10 +71,9 @@ public class BatchHelper {
             BatchFileValidation.validatePartCount(partCount);
 
             // 2. Pobierz dane kryptograficzne (klucz AES i IV)
-            EncryptionData encryptionData = cryptographyService.getEncryptionData();
+            encryptionData = cryptographyService.getEncryptionData();
             aesKey = encryptionData.cipherKey();
             iv = encryptionData.cipherIv();
-            encryptedCipherKey = encryptionData.encryptedCipherKey();
 
             // 3. Oblicz hash całego pliku ZIP
             try (InputStream is = new FileInputStream(plainZipFile)) {
@@ -146,15 +144,17 @@ public class BatchHelper {
         // Jeśli włączono cleanup, nie zwracamy ścieżki do usuniętego pliku
         Path zipPath = (config.cleanup() || !plainZipFile.exists()) ? null : plainZipFile.toPath();
 
-        return new BatchResult(
+        var result = new BatchResult(
                 zipPath,
                 zipSize,
                 zipHash,
                 encryptedParts,
                 zipContext.hashes(),
                 iv,
-                encryptedCipherKey
+                encryptionData.encryptedCipherKey()
         );
+        pendingKeys.put(result, encryptionData);
+        return result;
     }
 
     /**
@@ -169,8 +169,13 @@ public class BatchHelper {
                                               String authToken,
                                               FormCode formCode) throws ApiException {
 
-        val batchRequest = prepareRequest(result, formCode);
-        var session = client.openBatchSession(batchRequest, authToken);
+        var data = pendingKeys.get(result);
+        var session = data == null
+                ? client.openBatchSession(prepareRequest(result, formCode,
+                        new EncryptionInfo(result.encryptedCipherKey(), result.encodedIv())), authToken)
+                : SessionKeyRotation.execute(cryptographyService, data, info ->
+                        client.openBatchSession(prepareRequest(result, formCode, info), authToken));
+        pendingKeys.remove(result);
 
         List<PackagePartSignatureInitResponseType> uploadInstructions = session.getPartUploadRequests();
         List<String> errors = new ArrayList<>();
@@ -211,23 +216,17 @@ public class BatchHelper {
         return session;
     }
 
-    private OpenBatchSessionRequest prepareRequest(BatchResult batchResult,
-                                                   FormCode formCode) {
-
+    private OpenBatchSessionRequest prepareRequest(BatchResult batchResult, FormCode formCode, EncryptionInfo info) {
         var builder = OpenBatchSessionRequestBuilder.create()
-                    .withFormCode(formCode.getSystemCode(), formCode.getSchemaVersion(), formCode.getValue())
-                    .withOfflineMode(false)
-                    .withBatchFile(batchResult.zipSize(), batchResult.zipHash(), CompressionType.Zip)
-                    .withEncryption(
-                            batchResult.encryptedCipherKey(),
-                            batchResult.encodedIv());
+                .withFormCode(formCode.getSystemCode(), formCode.getSchemaVersion(), formCode.getValue())
+                .withOfflineMode(false)
+                .withBatchFile(batchResult.zipSize(), batchResult.zipHash(), CompressionType.Zip)
+                .withEncryption(info.getEncryptedSymmetricKey(), batchResult.encodedIv(), info.getPublicKeyId());
 
-            // Najpierw dodaj części do buildera
-            for (BatchPartInfo part : batchResult.parts()) {
-                builder.addBatchFilePart(part.index(), part.cipherSize(), part.cipherHash());
-            }
-
-            return builder.endBatchFile().build();
+        for (BatchPartInfo part : batchResult.parts()) {
+            builder.addBatchFilePart(part.index(), part.cipherSize(), part.cipherHash());
+        }
+        return builder.endBatchFile().build();
     }
 
     /**
@@ -236,6 +235,7 @@ public class BatchHelper {
      * @param result wynik przygotowania paczki zawierający ścieżki do plików
      */
     public void removeEncryptedParts(BatchResult result) {
+        pendingKeys.remove(result);
         for (BatchPartInfo part : result.parts()) {
             try {
                 Files.deleteIfExists(part.cipherPath());

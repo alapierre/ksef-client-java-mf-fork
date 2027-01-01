@@ -1,12 +1,17 @@
 package io.alapierre.ksef.batch;
 
+import io.alapierre.ksef.batch.model.BatchPartInfo;
+import io.alapierre.ksef.batch.model.BatchResult;
 import io.alapierre.ksef.batch.model.InvoiceHash;
 import io.alapierre.ksef.batch.model.InvoiceItem;
 import org.junit.Test;
+import pl.akmf.ksef.sdk.client.model.session.EncryptionData;
+import pl.akmf.ksef.sdk.client.model.session.EncryptionInfo;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.zip.ZipInputStream;
@@ -14,6 +19,24 @@ import java.util.zip.ZipInputStream;
 import static org.junit.Assert.*;
 
 public class BatchHelperTest {
+    @Test
+    public void pendingKeysBelongOnlyToTheOriginalResultAndCanBeRemovedAfterMutation() {
+        var keys = new PendingBatchKeys();
+        var parts = new ArrayList<BatchPartInfo>();
+        var iv = new byte[16];
+        var original = new BatchResult(null, 10, "hash", parts, List.of(), iv, "encrypted");
+        var copy = new BatchResult(null, 10, "hash", parts, List.of(), iv, "encrypted");
+        assertEquals(original, copy);
+        var data = new EncryptionData(new byte[32], iv, "encrypted", new EncryptionInfo());
+        keys.put(original, data);
+        assertNull(keys.get(copy));
+        parts.add(new BatchPartInfo(1, null, 16, "part"));
+        assertSame(data, keys.get(original));
+        keys.remove(original);
+        parts.clear();
+        assertNull(keys.get(original));
+    }
+
     @Test
     public void zipPreservesInvoiceNamesContentsAndHashOrder() throws Exception {
         byte[] first = "<invoice>Zażółć gęślą jaźń</invoice>".getBytes(StandardCharsets.UTF_8);
@@ -30,9 +53,13 @@ public class BatchHelperTest {
             assertEquals(List.of(new InvoiceHash("first.xml", firstHash),
                     new InvoiceHash("second.xml", secondHash)), result.hashes());
             try (var zip = new ZipInputStream(Files.newInputStream(result.file().toPath()))) {
-                assertEquals("first.xml", zip.getNextEntry().getName());
+                var firstEntry = zip.getNextEntry();
+                assertNotNull(firstEntry);
+                assertEquals("first.xml", firstEntry.getName());
                 assertArrayEquals(first, zip.readAllBytes());
-                assertEquals("second.xml", zip.getNextEntry().getName());
+                var secondEntry = zip.getNextEntry();
+                assertNotNull(secondEntry);
+                assertEquals("second.xml", secondEntry.getName());
                 assertArrayEquals(second, zip.readAllBytes());
                 assertNull(zip.getNextEntry());
             }

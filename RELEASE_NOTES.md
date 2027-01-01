@@ -1,4 +1,19 @@
-# Unreleased — JSON serialization and release tooling
+# Unreleased
+
+## MF key rotation and API compatibility
+
+- Add token authentication with automatic MF key rotation. The new `authenticateByKSeFToken` overload sends the matching `publicKeyId` and retries once after KSeF error `21470`. Pre-encrypted requests keep their single-attempt behavior.
+- Refresh missing certificates and those expiring within two minutes on use. Derive missing token and session key IDs from the public key.
+- Add rotation-aware overloads for `openOnlineSession`, `openBatchSession` and `initAsyncQueryInvoice`. After HTTP 400 with code `21470`, refresh the certificates and encrypt the same AES key again. Retry only initialization, once. Existing request-based methods retain single-attempt behavior.
+- Preserve `publicKeyId` in `BatchHelper` when preparing and sending with the same helper. Associate the AES key with the original `BatchResult` instance so editing its lists cannot break key rotation or cleanup. Preserve the public record and ZIP format.
+- Extend `KsefErrors.hasCode` and `KsefErrors.isPublicKeyRejected` with `Throwable` overloads while retaining both `ApiException` signatures. Both follow the cause chain safely, including cycles, and read legacy and Problem Details responses. Key rejection requires HTTP 400 and code `21470` on the same exception.
+- Move `getAuthStatus` to `/auth/rev2/{referenceNumber}` and retain its return type. Use `getAuthStatusRev2` for the full category. The deprecated `authenticationMethod` is populated only for recognized methods.
+- Add `getActiveSessionsRev2` with pagination and extended method categories. Omit a null page size in both revisions. Deprecate the original session list (support through 15 June 2027) and legacy token generation, list and status methods (30 September 2027).
+- Expose optional `tokens.maxTokens` from `GET /limits/context` and support `CollectiveIdentifierManage` for EU entity grants and queries.
+- Add `Headers.DEPRECATION` and `Headers.SUNSET`. The response header buffer now retains the newest 10,000 matching responses by default. Configure `maxCapturedEntries` before client construction or use zero for the previous unlimited behavior. Monitor `size()` and `getEvictedCount()`.
+- Test key rotation and API responses with Jackson and Gson, including real RSA encryption, unchanged ZIP parts, retry failures, concurrent certificate refresh and concurrent header capture and draining.
+
+## JSON serialization and release tooling
 
 - Add the library-neutral `JsonSerializer`, `JsonType<T>` and `JsonSerializationException` contracts, with UTF-8 byte and string support.
 - Route both HTTP clients and API error handling through the injected serializer, including generic certificate lists.

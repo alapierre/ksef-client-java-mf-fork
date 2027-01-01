@@ -1,9 +1,12 @@
 package pl.akmf.ksef.sdk.client.interfaces;
 
+import pl.akmf.ksef.sdk.client.model.ApiException;
+import pl.akmf.ksef.sdk.client.model.auth.EncryptedKsefToken;
 import pl.akmf.ksef.sdk.client.model.certificate.CertificateEnrollmentsInfoResponse;
 import pl.akmf.ksef.sdk.client.model.certificate.CsrResult;
 import pl.akmf.ksef.sdk.client.model.certificate.publickey.PublicKeyCertificate;
 import pl.akmf.ksef.sdk.client.model.session.EncryptionData;
+import pl.akmf.ksef.sdk.client.model.session.EncryptionInfo;
 import pl.akmf.ksef.sdk.client.model.session.FileMetadata;
 import pl.akmf.ksef.sdk.system.KsefIntegrationMode;
 import pl.akmf.ksef.sdk.system.SystemKSeFSDKException;
@@ -24,6 +27,11 @@ public interface CryptographyService {
      * @throws SystemKSeFSDKException jeśli nie uda się wygenerować danych sesji lub zaszyfrować klucza AES.
      */
     EncryptionData getEncryptionData() throws SystemKSeFSDKException;
+
+    /** Pobiera aktualny certyfikat MF i ponownie szyfruje ten sam klucz AES, zachowując IV. */
+    default EncryptionInfo refreshEncryptionInfo(EncryptionData data) throws ApiException {
+        throw new UnsupportedOperationException("Session key rotation is not supported");
+    }
 
     /**
      * Szyfruje token KSeF wraz ze znacznikiem czasu wyzwania przy użyciu RSA.
@@ -48,6 +56,20 @@ public interface CryptographyService {
     byte[] encryptKsefTokenWithECDsaUsingPublicKey(String ksefToken, Instant challengeTimestamp) throws SystemKSeFSDKException;
 
     byte[] encryptKsefTokenUsingPublicKey(String ksefToken, Instant challengeTimestamp);
+
+    /** Szyfruje token i zwraca identyfikator tego samego klucza, również podczas rotacji. */
+    default EncryptedKsefToken encryptKsefTokenWithKeyId(String token, Instant timestamp) throws ApiException {
+        return encryptKsefTokenWithKeyId(token, timestamp, false);
+    }
+
+    /**
+     * Przy forceRefresh pobiera certyfikaty z KSeF przed szyfrowaniem, nawet gdy klucz jest nadal ważny.
+     * Błąd pobrania certyfikatów jest przekazywany do wywołującego.
+     */
+    default EncryptedKsefToken encryptKsefTokenWithKeyId(String token, Instant timestamp,
+                                                        boolean forceRefresh) throws ApiException {
+        throw new UnsupportedOperationException("Token encryption with publicKeyId is not supported");
+    }
 
     byte[] encryptUsingPublicKey(byte[] content);
 

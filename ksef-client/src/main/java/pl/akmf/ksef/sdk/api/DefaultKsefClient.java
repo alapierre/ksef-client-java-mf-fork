@@ -15,6 +15,7 @@ import pl.akmf.ksef.sdk.client.model.UpoVersion;
 import pl.akmf.ksef.sdk.client.model.auth.AuthKsefTokenRequest;
 import pl.akmf.ksef.sdk.client.model.auth.AuthOperationStatusResponse;
 import pl.akmf.ksef.sdk.client.model.auth.AuthStatus;
+import pl.akmf.ksef.sdk.client.model.auth.AuthStatusRev2;
 import pl.akmf.ksef.sdk.client.model.auth.AuthenticationChallengeResponse;
 import pl.akmf.ksef.sdk.client.model.auth.AuthenticationToken;
 import pl.akmf.ksef.sdk.client.model.auth.AuthenticationTokenRev2;
@@ -93,6 +94,7 @@ import pl.akmf.ksef.sdk.client.model.permission.search.SubordinateEntityRolesQue
 import pl.akmf.ksef.sdk.client.model.permission.search.SubunitPermissionsQueryRequest;
 import pl.akmf.ksef.sdk.client.model.permission.subunit.SubunitPermissionsGrantRequest;
 import pl.akmf.ksef.sdk.client.model.session.AuthenticationListResponse;
+import pl.akmf.ksef.sdk.client.model.session.AuthenticationListResponseRev2;
 import pl.akmf.ksef.sdk.client.model.session.SessionInvoiceStatusResponse;
 import pl.akmf.ksef.sdk.client.model.session.SessionInvoicesResponse;
 import pl.akmf.ksef.sdk.client.model.session.SessionStatusResponse;
@@ -151,7 +153,7 @@ import static pl.akmf.ksef.sdk.api.Url.AUTH_CHALLENGE;
 import static pl.akmf.ksef.sdk.api.Url.AUTH_KSEF_TOKEN;
 import static pl.akmf.ksef.sdk.api.Url.AUTH_TOKEN_REEDEM;
 import static pl.akmf.ksef.sdk.api.Url.AUTH_TOKEN_SIGNATURE;
-import static pl.akmf.ksef.sdk.api.Url.AUTH_TOKEN_STATUS;
+import static pl.akmf.ksef.sdk.api.Url.AUTH_TOKEN_STATUS_REV2;
 import static pl.akmf.ksef.sdk.api.Url.BATCH_SESSION_CLOSE;
 import static pl.akmf.ksef.sdk.api.Url.BATCH_SESSION_OPEN;
 import static pl.akmf.ksef.sdk.api.Url.CERTIFICATE_ENROLLMENT;
@@ -205,6 +207,7 @@ import static pl.akmf.ksef.sdk.api.Url.PERMISSION_SEARCH_SUBUNIT_GRANT;
 import static pl.akmf.ksef.sdk.api.Url.PERMISSION_STATUS;
 import static pl.akmf.ksef.sdk.api.Url.SECURITY_PUBLIC_KEY_CERTIFICATE;
 import static pl.akmf.ksef.sdk.api.Url.SESSION_ACTIVE_SESSIONS;
+import static pl.akmf.ksef.sdk.api.Url.SESSION_ACTIVE_SESSIONS_REV2;
 import static pl.akmf.ksef.sdk.api.Url.SESSION_CLOSE;
 import static pl.akmf.ksef.sdk.api.Url.SESSION_INVOICE;
 import static pl.akmf.ksef.sdk.api.Url.SESSION_INVOICE_FAILED;
@@ -274,10 +277,6 @@ import static pl.akmf.ksef.sdk.client.Parameter.VERIFY_CERTIFICATE_CHAIN;
 
 @Slf4j
 public class DefaultKsefClient implements KSeFClient {
-    private static final String GET = "GET";
-    private static final String POST = "POST";
-    private static final String PUT = "PUT";
-    private static final String DELETE = "DELETE";
 
     private final JsonSerializer jsonSerializer;
     private final HttpClient apiClient;
@@ -286,7 +285,7 @@ public class DefaultKsefClient implements KSeFClient {
     private final Duration timeout;
     private final Map<String, String> defaultHeaders;
     private final ExceptionHandler exceptionHandler;
-    private final ResponseHeaderCaptureHandler responseHeaderCaptureHandler = new ResponseHeaderCaptureHandler();
+    private final ResponseHeaderCaptureHandler responseHeaderCaptureHandler;
     private final CopyOnWriteArraySet<HeaderRegistration> headerListeners = new CopyOnWriteArraySet<>();
 
     private record HeaderRegistration(String headerName, ResponseHeaderListener listener) {
@@ -304,6 +303,13 @@ public class DefaultKsefClient implements KSeFClient {
     public DefaultKsefClient(HttpClient apiClient,
                              KsefApiProperties ksefApiProperties,
                              JsonSerializer jsonSerializer) {
+        this(apiClient, ksefApiProperties, null, jsonSerializer);
+    }
+
+    public DefaultKsefClient(HttpClient apiClient,
+                             KsefApiProperties ksefApiProperties,
+                             ResponseHeaderObservationProperties responseHeaderObservationProperties,
+                             JsonSerializer jsonSerializer) {
         this.apiClient = apiClient;
         this.defaultHeaders = ksefApiProperties.getDefaultHeaders();
         this.timeout = ksefApiProperties.getRequestTimeout();
@@ -311,18 +317,12 @@ public class DefaultKsefClient implements KSeFClient {
         this.suffixURl = ksefApiProperties.getSuffixUri();
         this.jsonSerializer = Objects.requireNonNull(jsonSerializer, "jsonSerializer");
         this.exceptionHandler = new ExceptionHandler(jsonSerializer);
-    }
-
-    public DefaultKsefClient(HttpClient apiClient,
-                             KsefApiProperties ksefApiProperties,
-                             ResponseHeaderObservationProperties responseHeaderObservationProperties,
-                             JsonSerializer jsonSerializer) {
-        this(apiClient, ksefApiProperties, jsonSerializer);
-        if (responseHeaderObservationProperties != null) {
-            var options = responseHeaderObservationProperties.getResponseHeaderObservationOptions();
-            if (options != null && options.isEnabled() && options.getHeaderNames() != null) {
-                options.getHeaderNames().forEach(responseHeaderCaptureHandler::subscribe);
-            }
+        var options = responseHeaderObservationProperties == null ? null
+                : responseHeaderObservationProperties.getResponseHeaderObservationOptions();
+        responseHeaderCaptureHandler = options == null ? new ResponseHeaderCaptureHandler()
+                : new ResponseHeaderCaptureHandler(options.getMaxCapturedEntries());
+        if (options != null && options.isEnabled() && options.getHeaderNames() != null) {
+            options.getHeaderNames().forEach(responseHeaderCaptureHandler::subscribe);
         }
     }
 
@@ -859,11 +859,17 @@ public class DefaultKsefClient implements KSeFClient {
      */
     @Override
     public AuthStatus getAuthStatus(String referenceNumber, String authenticationToken) throws ApiException {
+        var response = getAuthStatusRev2(referenceNumber, authenticationToken);
+        return response == null ? null : response.toAuthStatus();
+    }
+
+    @Override
+    public AuthStatusRev2 getAuthStatusRev2(String referenceNumber, String authenticationToken) throws ApiException {
         if (referenceNumber == null) {
-            throw new KsefApiException(400, "Missing the required parameter 'tokenReferenceNumber' when calling apiV2AuthTokenTokenReferenceNumberGet");
+            throw new KsefApiException(400, "Missing the required parameter 'referenceNumber' when calling apiV2AuthRev2ReferenceNumberGet");
         }
 
-        String uri = buildUrlWithParams(AUTH_TOKEN_STATUS.getUrl(), new HashMap<>())
+        String uri = buildUrlWithParams(AUTH_TOKEN_STATUS_REV2.getUrl(), new HashMap<>())
                 .replace(PATH_REFERENCE_NUMBER, referenceNumber);
 
         Map<String, String> headers = new HashMap<>();
@@ -872,7 +878,7 @@ public class DefaultKsefClient implements KSeFClient {
 
         HttpResponse<byte[]> response = get(uri, headers);
 
-        return getResponse(response, OK, AUTH_TOKEN_STATUS, AuthStatus.class);
+        return getResponse(response, OK, AUTH_TOKEN_STATUS_REV2, AuthStatusRev2.class);
     }
 
     /**
@@ -1596,26 +1602,33 @@ public class DefaultKsefClient implements KSeFClient {
      * @param continuationToken {@inheritDoc}
      * @return ApiResponse&lt;AuthenticationListResponse&gt;
      * @throws ApiException if fails to make API call
+     * @deprecated Użyj {@link #getActiveSessionsRev2}. Koniec wsparcia endpointu: 15.06.2027.
      */
+    @Deprecated
     @Override
     public AuthenticationListResponse getActiveSessions(Integer pageSize,
                                                         String continuationToken,
                                                         String accessToken) throws ApiException {
-        HashMap<String, String> params = new HashMap<>();
-        params.put(PAGE_SIZE, String.valueOf(pageSize));
-        String uri = buildUrlWithParams(SESSION_ACTIVE_SESSIONS.getUrl(), params);
+        return activeSessions(SESSION_ACTIVE_SESSIONS, AuthenticationListResponse.class, pageSize, continuationToken, accessToken);
+    }
 
+    @Override
+    public AuthenticationListResponseRev2 getActiveSessionsRev2(Integer pageSize, String continuationToken,
+                                                                String accessToken) throws ApiException {
+        return activeSessions(SESSION_ACTIVE_SESSIONS_REV2, AuthenticationListResponseRev2.class, pageSize, continuationToken, accessToken);
+    }
+
+    private <T> T activeSessions(Url endpoint, Class<T> type, Integer pageSize, String continuationToken,
+                                 String accessToken) throws ApiException {
+        String uri = pageSize == null ? endpoint.getUrl()
+                : buildUrlWithParams(endpoint.getUrl(), Map.of(PAGE_SIZE, pageSize.toString()));
         Map<String, String> headers = new HashMap<>();
         headers.put(AUTHORIZATION, BEARER + accessToken);
         headers.put(ACCEPT, APPLICATION_JSON);
-
         if (continuationToken != null) {
             headers.put(CONTINUATION_TOKEN, continuationToken);
-
         }
-        HttpResponse<byte[]> response = get(uri, headers);
-
-        return getResponse(response, OK, SESSION_ACTIVE_SESSIONS, AuthenticationListResponse.class);
+        return getResponse(get(uri, headers), OK, endpoint, type);
     }
 
     /**
@@ -2091,7 +2104,9 @@ public class DefaultKsefClient implements KSeFClient {
      * @param ksefTokenRequest (optional)
      * @return ApiResponse&lt;GenerateTokenResponse&gt;
      * @throws ApiException if fails to make API call
+     * @deprecated Użyj {@link #generateKsefTokenRev2}. Koniec wsparcia endpointu: 30.09.2027.
      */
+    @Deprecated
     @Override
     public GenerateTokenResponse generateKsefToken(KsefTokenRequest ksefTokenRequest, String accessToken) throws ApiException {
         Map<String, String> headers = new HashMap<>();
@@ -2112,7 +2127,9 @@ public class DefaultKsefClient implements KSeFClient {
      * @param pageSize          Rozmiar strony wyników. (optional, default to 10)
      * @return ApiResponse&lt;QueryTokensResponse&gt;
      * @throws ApiException if fails to make API call
+     * @deprecated Użyj {@link #queryKsefTokensRev2}. Koniec wsparcia endpointu: 30.09.2027.
      */
+    @Deprecated
     @Override
     public QueryTokensResponse queryKsefTokens(List<AuthenticationTokenStatus> statuses,
                                                String description,
@@ -2219,7 +2236,9 @@ public class DefaultKsefClient implements KSeFClient {
      * @param referenceNumber Numer referencyjny tokena. (required)
      * @return ApiResponse&lt;AuthenticationToken&gt;
      * @throws ApiException if fails to make API call
+     * @deprecated Użyj {@link #getKsefTokenRev2}. Koniec wsparcia endpointu: 30.09.2027.
      */
+    @Deprecated
     @Override
     public AuthenticationToken getKsefToken(String referenceNumber, String accessToken) throws ApiException {
         String uri = TOKEN_STATUS.getUrl()
@@ -2282,116 +2301,46 @@ public class DefaultKsefClient implements KSeFClient {
     }
 
     private HttpResponse<byte[]> put(String uri, Object body, Map<String, String> headers) {
-        try {
-            HttpRequest request = buildRequest(uri, PUT, body, headers);
-            return sendHttpRequest(request, HttpResponse.BodyHandlers.ofByteArray());
-        } catch (IOException e) {
-            throw new SystemKSeFSDKException(e.getMessage(), e);
-        }
+        var request = requestBuilder(uri, headers).PUT(requestBody(body)).build();
+        return sendHttpRequest(request, HttpResponse.BodyHandlers.ofByteArray());
     }
 
     private HttpResponse<byte[]> get(String uri, Map<String, String> headers) {
-        HttpRequest request = buildRequest(uri, GET, null, headers);
-
+        var request = requestBuilder(uri, headers).GET().build();
         return sendHttpRequest(request, HttpResponse.BodyHandlers.ofByteArray());
     }
 
     private HttpResponse<byte[]> post(String uri, Object body, Map<String, String> headers) throws SystemKSeFSDKException {
-        try {
-            HttpRequest request = buildRequest(uri, POST, body, headers);
-
-            return sendHttpRequest(request, HttpResponse.BodyHandlers.ofByteArray());
-        } catch (IOException e) {
-            throw new SystemKSeFSDKException(e.getMessage(), e);
-        }
-    }
-
-    private HttpResponse<byte[]> delete(String uri, Map<String, String> headers) throws SystemKSeFSDKException {
-        HttpRequest request = buildRequest(uri, DELETE, null, headers);
+        var request = requestBuilder(uri, headers).POST(requestBody(body)).build();
         return sendHttpRequest(request, HttpResponse.BodyHandlers.ofByteArray());
     }
 
-    private HttpRequest buildRequest(String uri, String method, byte[] body, Map<String, String> additionalHeaders) {
-        HttpRequest.Builder builder = HttpRequest.newBuilder()
-                .uri(buildUri(baseURl, suffixURl, uri))
-                .timeout(timeout);
-
-        defaultHeaders.forEach(builder::header);
-
-        additionalHeaders.forEach(builder::header);
-        switch (method.toUpperCase()) {
-            case GET:
-                builder.GET();
-                break;
-            case POST:
-                builder.POST(HttpRequest.BodyPublishers.ofByteArray(body));
-                break;
-            case PUT:
-                builder.PUT(HttpRequest.BodyPublishers.ofByteArray(body));
-                break;
-            case DELETE:
-                builder.DELETE();
-                break;
-            default:
-                builder.method(method, HttpRequest.BodyPublishers.ofByteArray(body));
-        }
-
-        return builder.build();
+    private HttpResponse<byte[]> delete(String uri, Map<String, String> headers) throws SystemKSeFSDKException {
+        var request = requestBuilder(uri, headers).DELETE().build();
+        return sendHttpRequest(request, HttpResponse.BodyHandlers.ofByteArray());
     }
 
-    private HttpRequest buildRequest(String uri, String method, Object body, Map<String, String> additionalHeaders) throws JsonSerializationException {
-        HttpRequest.Builder builder = HttpRequest.newBuilder()
+    private HttpRequest.Builder requestBuilder(String uri, Map<String, String> additionalHeaders) {
+        var builder = HttpRequest.newBuilder()
                 .uri(buildUri(baseURl, suffixURl, uri))
                 .timeout(timeout);
-
         defaultHeaders.forEach(builder::header);
-
         additionalHeaders.forEach(builder::header);
+        return builder;
+    }
 
-        if (body instanceof String stringBody) {
-            switch (method.toUpperCase()) {
-                case GET:
-                    builder.GET();
-                    break;
-                case POST:
-                    builder.POST(HttpRequest.BodyPublishers.ofString(stringBody));
-                    break;
-                case PUT:
-                    builder.PUT(HttpRequest.BodyPublishers.ofString(stringBody));
-                    break;
-                case DELETE:
-                    builder.DELETE();
-                    break;
-                default:
-                    builder.method(method, HttpRequest.BodyPublishers.ofString(stringBody));
-            }
-        } else {
-            switch (method.toUpperCase()) {
-                case GET:
-                    builder.GET();
-                    break;
-                case POST:
-                    builder.POST(body != null ?
-                            HttpRequest.BodyPublishers.ofByteArray(jsonSerializer.toJsonBytes(body)) :
-                            HttpRequest.BodyPublishers.noBody());
-                    break;
-                case PUT:
-                    builder.PUT(body != null ?
-                            HttpRequest.BodyPublishers.ofByteArray(jsonSerializer.toJsonBytes(body)) :
-                            HttpRequest.BodyPublishers.noBody());
-                    break;
-                case DELETE:
-                    builder.DELETE();
-                    break;
-                default:
-                    builder.method(method, body != null ?
-                            HttpRequest.BodyPublishers.ofByteArray(jsonSerializer.toJsonBytes(body)) :
-                            HttpRequest.BodyPublishers.noBody());
-            }
-
+    private HttpRequest.BodyPublisher requestBody(Object body) {
+        if (body == null) {
+            return HttpRequest.BodyPublishers.noBody();
         }
-
-        return builder.build();
+        if (body instanceof String text) {
+            return HttpRequest.BodyPublishers.ofString(text);
+        }
+        try {
+            return HttpRequest.BodyPublishers.ofByteArray(jsonSerializer.toJsonBytes(body));
+        } catch (JsonSerializationException e) {
+            throw new SystemKSeFSDKException(e.getMessage(), e);
+        }
     }
 
     /**

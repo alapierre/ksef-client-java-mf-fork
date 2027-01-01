@@ -4,6 +4,7 @@ import java.net.URI;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -13,10 +14,35 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class ResponseHeaderCaptureHandler {
 
+    public static final int DEFAULT_MAX_ENTRIES = 10_000;
+
+    private final int maxEntries;
+    private long evictedCount;
     private final Set<String> subscribedHeaders = ConcurrentHashMap.newKeySet();
 
     // Access under this handler's monitor so getAndClear can hand off the entire map.
-    private Map<String, Map<String, List<String>>> store = new HashMap<>();
+    private LinkedHashMap<String, Map<String, List<String>>> store = new LinkedHashMap<>();
+
+    public ResponseHeaderCaptureHandler() {
+        this(DEFAULT_MAX_ENTRIES);
+    }
+
+    /** Zero disables the limit. A positive limit retains the newest entries. */
+    public ResponseHeaderCaptureHandler(int maxEntries) {
+        if (maxEntries < 0) {
+            throw new IllegalArgumentException("maxEntries must be non-negative");
+        }
+        this.maxEntries = maxEntries;
+    }
+
+    public synchronized int size() {
+        return store.size();
+    }
+
+    /** Total number of entries evicted since construction, including across buffer drains. */
+    public synchronized long getEvictedCount() {
+        return evictedCount;
+    }
 
     public void subscribe(String header) {
         subscribedHeaders.add(header.toLowerCase(Locale.ROOT));
@@ -43,6 +69,10 @@ public class ResponseHeaderCaptureHandler {
         if (!captured.isEmpty()) {
             synchronized (this) {
                 store.put(requestKey, Map.copyOf(captured));
+                if (maxEntries > 0 && store.size() > maxEntries) {
+                    store.pollFirstEntry();
+                    evictedCount++;
+                }
             }
         }
     }
@@ -52,7 +82,7 @@ public class ResponseHeaderCaptureHandler {
      * in flight, use {@link #getAndClear()}.
      */
     public synchronized Map<String, Map<String, List<String>>> getCaptured() {
-        return new HashMap<>(store);
+        return new LinkedHashMap<>(store);
     }
 
     /**
@@ -61,7 +91,7 @@ public class ResponseHeaderCaptureHandler {
      */
     public synchronized Map<String, Map<String, List<String>>> getAndClear() {
         var entries = store;
-        store = new HashMap<>();
+        store = new LinkedHashMap<>();
         return entries;
     }
 

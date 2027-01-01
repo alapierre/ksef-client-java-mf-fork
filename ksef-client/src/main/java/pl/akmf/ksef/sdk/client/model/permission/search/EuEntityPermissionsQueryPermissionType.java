@@ -12,7 +12,9 @@ public enum EuEntityPermissionsQueryPermissionType {
 
     INVOICEREAD("InvoiceRead"),
 
-    INTROSPECTION("Introspection");
+    INTROSPECTION("Introspection"),
+
+    COLLECTIVE_IDENTIFIER_MANAGE("CollectiveIdentifierManage");
 
     @Getter(onMethod_ = @JsonValue)
     private final String value;
